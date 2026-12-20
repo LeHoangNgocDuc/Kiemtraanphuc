@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+node_modules/
+frontend/dist/
+.env
+secrets/
+backend/data/*.sqlite3
+backend/data/*.sqlite3-*
+storage_pilot/
+uploads/
+.vercel/
+gas_an_phuc/.clasp.json

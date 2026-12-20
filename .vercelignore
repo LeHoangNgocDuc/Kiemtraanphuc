@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+.pytest_cache/
+storage_pilot/
+uploads/
+backend/data/
+secrets/
+tests/
+seed_data/
+gas_an_phuc/
+.env
+*.rar

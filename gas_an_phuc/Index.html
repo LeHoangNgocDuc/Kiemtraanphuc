@@ -1,0 +1,1773 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=5" />
+  <title>An Phúc · Nộp bài &amp; Trả bài (Apps Script)</title>
+  <style>
+    :root {
+      --bg: #f4f7fb;
+      --surface: #ffffff;
+      --surface-soft: #f0f4fa;
+      --line: #d6dfeb;
+      --text: #162235;
+      --muted: #52637a;
+      --primary: #14539a;
+      --primary-hover: #0e3f76;
+      --accent: #0f766e;
+      --warn: #b45309;
+      --warn-bg: #fef3c7;
+      --danger: #b91c1c;
+      --danger-bg: #fee2e2;
+      --ok: #15803d;
+      --ok-bg: #dcfce7;
+      --radius: 12px;
+      --shadow: 0 4px 16px rgba(16, 42, 76, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.5;
+    }
+    .mode-banner {
+      background: #0f2947;
+      color: #e8f1fb;
+      font-size: 13px;
+      padding: 8px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      justify-content: space-between;
+      align-items: center;
+    }
+    .mode-badge {
+      background: #f59e0b;
+      color: #111827;
+      font-weight: 700;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 11px;
+      letter-spacing: 0.02em;
+    }
+    .mode-badge.live { background: #22c55e; color: #052e16; }
+    header {
+      background: var(--surface);
+      border-bottom: 1px solid var(--line);
+      position: sticky;
+      top: 0;
+      z-index: 20;
+    }
+    .header-inner {
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 12px 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 800;
+      color: var(--primary);
+      font-size: 17px;
+    }
+    .brand-dot {
+      width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      background: linear-gradient(135deg, #14539a, #0f766e);
+      color: #fff;
+      display: grid;
+      place-items: center;
+      font-weight: 800;
+      font-size: 15px;
+    }
+    nav { display: flex; gap: 8px; flex-wrap: wrap; }
+    main {
+      max-width: 1160px;
+      margin: 20px auto 60px;
+      padding: 0 16px;
+    }
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 18px;
+      box-shadow: var(--shadow);
+      margin-bottom: 16px;
+    }
+    .card h2, .card h3 { margin: 0 0 10px; font-size: 18px; }
+    .card h3 { font-size: 16px; }
+    .muted { color: var(--muted); font-size: 13.5px; }
+    .row { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+    .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }
+    .grid-4 { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 12px; }
+    .stat {
+      background: var(--surface-soft);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 12px 14px;
+    }
+    .stat .val { font-size: 24px; font-weight: 800; color: var(--primary); }
+    .stat .lbl { font-size: 12.5px; color: var(--muted); }
+    label { display: block; font-weight: 600; font-size: 13.5px; margin-bottom: 5px; }
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      font-size: 14.5px;
+      font-family: inherit;
+      color: var(--text);
+      background: #fff;
+    }
+    input:focus, select:focus, textarea:focus {
+      outline: 2px solid rgba(20, 83, 154, 0.25);
+      border-color: var(--primary);
+    }
+    .field { margin-bottom: 12px; }
+    .btn {
+      border: 1px solid transparent;
+      border-radius: 8px;
+      padding: 9px 14px;
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: var(--surface-soft);
+      color: var(--text);
+      transition: background 0.15s, border-color 0.15s;
+    }
+    .btn:disabled { opacity: 0.55; cursor: not-allowed; }
+    .btn-primary { background: var(--primary); color: #fff; }
+    .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
+    .btn-accent { background: var(--accent); color: #fff; }
+    .btn-danger { background: var(--danger); color: #fff; }
+    .btn-outline { background: #fff; border-color: var(--line); }
+    .btn-outline:hover:not(:disabled) { background: var(--surface-soft); }
+    .btn-sm { padding: 6px 10px; font-size: 13px; }
+    .pill {
+      display: inline-block;
+      padding: 2px 9px;
+      border-radius: 999px;
+      font-size: 12px;
+      font-weight: 700;
+      background: #e2e8f0;
+      color: #334155;
+    }
+    .pill-blue { background: #dbeafe; color: #1e40af; }
+    .pill-amber { background: var(--warn-bg); color: var(--warn); }
+    .pill-green { background: var(--ok-bg); color: var(--ok); }
+    .pill-red { background: var(--danger-bg); color: var(--danger); }
+    .alert {
+      padding: 10px 14px;
+      border-radius: 8px;
+      font-size: 13.5px;
+      margin-bottom: 12px;
+      border: 1px solid transparent;
+    }
+    .alert-info { background: #eff6ff; border-color: #bfdbfe; color: #1e3a8a; }
+    .alert-warn { background: var(--warn-bg); border-color: #fcd34d; color: #92400e; }
+    .alert-ok { background: var(--ok-bg); border-color: #86efac; color: #166534; }
+    .alert-err { background: var(--danger-bg); border-color: #fca5a5; color: #991b1b; }
+    .tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; border-bottom: 1px solid var(--line); padding-bottom: 10px; }
+    .tab-btn.active { background: var(--primary); color: #fff; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
+    th, td {
+      padding: 9px 10px;
+      border-bottom: 1px solid var(--line);
+      text-align: left;
+      vertical-align: top;
+    }
+    th { background: var(--surface-soft); font-weight: 700; white-space: nowrap; }
+    .hidden { display: none !important; }
+    .scanner-page {
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 10px;
+      background: #fbfdff;
+      margin-bottom: 10px;
+    }
+    .scanner-page img {
+      max-width: 100%;
+      max-height: 220px;
+      border-radius: 6px;
+      border: 1px solid var(--line);
+      display: block;
+      margin: 6px auto;
+    }
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(15, 23, 42, 0.58);
+      display: grid;
+      place-items: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal {
+      background: #fff;
+      border-radius: 12px;
+      max-width: 820px;
+      width: 100%;
+      max-height: 92vh;
+      overflow-y: auto;
+      padding: 18px;
+      box-shadow: 0 20px 50px rgba(0,0,0,0.3);
+    }
+    #cropCanvas {
+      max-width: 100%;
+      border: 1px solid var(--line);
+      border-radius: 8px;
+      cursor: crosshair;
+      touch-action: none;
+      display: block;
+      margin: 8px auto;
+    }
+    .code-box {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 10px 12px;
+      border-radius: 8px;
+      font-size: 12.5px;
+      overflow-x: auto;
+      white-space: pre-wrap;
+      word-break: break-all;
+    }
+    .toast {
+      position: fixed;
+      right: 16px;
+      bottom: 16px;
+      background: #162235;
+      color: #fff;
+      padding: 11px 16px;
+      border-radius: 10px;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.25);
+      z-index: 60;
+      max-width: 380px;
+      font-size: 13.5px;
+    }
+    .toast.err { background: var(--danger); }
+    .toast.ok { background: var(--ok); }
+  </style>
+</head>
+<body>
+  <div class="mode-banner">
+    <div>
+      <span id="modeBadge" class="mode-badge">XEM TRƯỚC CỤC BỘ</span>
+      <span id="modeDesc"> Đang chạy mô phỏng Google Apps Script + Sheets + Drive tại trình duyệt (0 đồng, không đụng dữ liệu cũ)</span>
+    </div>
+    <div>Giờ VN (GMT+7) · Phiên bản <strong>2026.12.20-gas-v1</strong></div>
+  </div>
+
+  <header>
+    <div class="header-inner">
+      <div class="brand">
+        <div class="brand-dot">AP</div>
+        <div>
+          <div>AN PHÚC · NỘP BÀI &amp; TRẢ BÀI</div>
+          <div style="font-size:11.5px;font-weight:500;color:var(--muted)">Nhánh Google Apps Script · Sheets · Drive riêng tư</div>
+        </div>
+      </div>
+      <nav>
+        <button class="btn btn-primary" id="navStudentBtn" onclick="switchArea('student')">Khu vực Học sinh</button>
+        <button class="btn btn-outline" id="navTeacherBtn" onclick="switchArea('teacher')">Khu vực Giáo viên</button>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <!-- ========================== KHU VỰC HỌC SINH ========================== -->
+    <section id="studentArea">
+      <div id="studentLoginCard" class="card">
+        <h2>Đăng nhập Học sinh</h2>
+        <p class="muted">Dùng lớp, họ tên và 4 số cuối SĐT phụ huynh (giữ nguyên số 0 đầu). Dữ liệu xác thực không bao giờ lưu rõ hay chia sẻ cho AI.</p>
+        <div class="tabs">
+          <button class="btn btn-sm tab-btn active" id="stuTabOfficial" onclick="switchStuLoginTab('official')">Có trong danh sách</button>
+          <button class="btn btn-sm tab-btn" id="stuTabTemp" onclick="switchStuLoginTab('temp')">Chưa có danh sách / Hồ sơ tạm</button>
+          <button class="btn btn-sm tab-btn" id="stuTabRecover" onclick="switchStuLoginTab('recover')">Khôi phục mã hồ sơ tạm</button>
+        </div>
+
+        <div id="stuFormOfficial">
+          <div class="grid-2">
+            <div class="field">
+              <label for="stuClass">Lớp</label>
+              <input id="stuClass" list="classSuggestions" placeholder="VD: 9A" value="9A" />
+              <datalist id="classSuggestions"></datalist>
+            </div>
+            <div class="field">
+              <label for="stuName">Họ và tên</label>
+              <input id="stuName" placeholder="VD: Nguyễn Minh An" />
+            </div>
+          </div>
+          <div class="field" style="max-width:320px;">
+            <label for="stuPin">PIN (4 số cuối SĐT phụ huynh — giữ số 0 đầu)</label>
+            <input id="stuPin" type="password" inputmode="numeric" maxlength="8" placeholder="VD: 0123" />
+          </div>
+          <div class="row">
+            <button class="btn btn-primary" onclick="studentLogin()">Đăng nhập</button>
+            <span id="demoStuHint" class="muted"></span>
+          </div>
+        </div>
+
+        <div id="stuFormTemp" class="hidden">
+          <div class="alert alert-info">Dành cho lớp chưa có danh sách, thiếu tên hoặc chờ kiểm tra số. Hệ thống cấp <strong>owner_id</strong> và <strong>mã khôi phục riêng</strong>, không tự nhập chung với hồ sơ có sẵn.</div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="tmpClass">Lớp</label>
+              <input id="tmpClass" placeholder="VD: 9B" />
+            </div>
+            <div class="field">
+              <label for="tmpName">Họ và tên</label>
+              <input id="tmpName" placeholder="VD: Trần Gia Huy" />
+            </div>
+          </div>
+          <button class="btn btn-accent" onclick="createTempProfile()">Tạo hồ sơ tạm &amp; nhận mã khôi phục</button>
+        </div>
+
+        <div id="stuFormRecover" class="hidden">
+          <div class="field" style="max-width:340px;">
+            <label for="recoverCodeInput">Mã khôi phục hồ sơ tạm</label>
+            <input id="recoverCodeInput" placeholder="VD: KP-ABCD1234" />
+          </div>
+          <button class="btn btn-primary" onclick="recoverTempProfile()">Khôi phục lịch sử</button>
+        </div>
+      </div>
+
+      <div id="studentDash" class="hidden">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <div>
+              <h2 style="margin-bottom:4px;">Xin chào, <span id="stuDisplayName"></span></h2>
+              <div class="muted">
+                Lớp: <strong id="stuDisplayClass"></strong> ·
+                Mã chủ bài: <code id="stuOwnerId"></code> ·
+                <span id="stuProfileBadge" class="pill pill-blue"></span>
+              </div>
+            </div>
+            <div class="row">
+              <button class="btn btn-outline btn-sm" onclick="openPinChangeBox()">Đổi PIN</button>
+              <button class="btn btn-outline btn-sm" onclick="loadStudentBatches()">Làm mới</button>
+              <button class="btn btn-danger btn-sm" onclick="logout('student')">Đăng xuất</button>
+            </div>
+          </div>
+
+          <div id="recoveryNotice" class="alert alert-warn hidden" style="margin-top:12px;"></div>
+
+          <div id="pinChangeBox" class="hidden" style="margin-top:12px;padding-top:12px;border-top:1px solid var(--line);">
+            <h3>Đổi PIN bảo mật</h3>
+            <div class="grid-2" style="max-width:560px;">
+              <div class="field"><label>PIN hiện tại</label><input id="oldPinInput" type="password" inputmode="numeric" /></div>
+              <div class="field"><label>PIN mới (4–8 số)</label><input id="newPinInput" type="password" inputmode="numeric" /></div>
+            </div>
+            <div class="row">
+              <button class="btn btn-primary btn-sm" onclick="changeOwnPin()">Lưu PIN mới</button>
+              <button class="btn btn-outline btn-sm" onclick="document.getElementById('pinChangeBox').classList.add('hidden')">Đóng</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+            <h3 style="margin:0;">Các đợt bài đang mở</h3>
+            <div class="row">
+              <input id="classAccessCodeInput" placeholder="Mã lớp (nếu đợt yêu cầu)" style="width:210px;padding:7px 10px;" />
+              <button class="btn btn-outline btn-sm" onclick="loadStudentBatches()">Áp dụng</button>
+            </div>
+          </div>
+          <div id="studentBatchesList"></div>
+        </div>
+
+        <!-- Khung Quét bài & Nộp bài tuần tự -->
+        <div id="scannerCard" class="card hidden">
+          <div class="row" style="justify-content:space-between;">
+            <h3 style="margin:0;">Quét bài &amp; Nộp bài: <span id="activeBatchTitle"></span></h3>
+            <button class="btn btn-outline btn-sm" onclick="closeScanner()">Đóng</button>
+          </div>
+          <p class="muted">
+            Chọn ảnh hoặc chụp camera tiêu chuẩn. Có thể xoay 90°, chỉnh sáng, <strong>sửa 4 góc nắn phối cảnh</strong>, sắp xếp thứ tự. Khi nộp, ảnh được nén và <strong>ghép thành 1 tệp PDF hoàn chỉnh trên thiết bị</strong> trước khi gửi đến vùng AI.
+          </p>
+
+          <div class="row" style="margin-bottom:12px;">
+            <label class="btn btn-primary" style="margin:0;">
+              Chụp camera
+              <input type="file" accept="image/*" capture="environment" multiple class="hidden" onchange="handleScanFiles(this.files);this.value='';" />
+            </label>
+            <label class="btn btn-outline" style="margin:0;">
+              Chọn ảnh từ máy
+              <input type="file" accept="image/*" multiple class="hidden" onchange="handleScanFiles(this.files);this.value='';" />
+            </label>
+            <button class="btn btn-outline btn-sm" onclick="addSampleScanPage()">+ Thêm trang mẫu test</button>
+          </div>
+
+          <div class="row" style="margin-bottom:12px;max-width:480px;">
+            <div style="flex:1;">
+              <label>Độ sáng: <span id="brightVal">0</span></label>
+              <input type="range" id="brightRange" min="-40" max="60" value="10" oninput="document.getElementById('brightVal').textContent=this.value" />
+            </div>
+            <div style="flex:1;">
+              <label>Tương phản: <span id="contrastVal">15</span></label>
+              <input type="range" id="contrastRange" min="0" max="60" value="15" oninput="document.getElementById('contrastVal').textContent=this.value" />
+            </div>
+          </div>
+
+          <div id="scannedPagesList"></div>
+
+          <div id="uploadProgressBox" class="alert alert-info hidden"></div>
+
+          <div class="row" style="margin-top:12px;">
+            <button class="btn btn-accent" id="btnSubmitScan" onclick="submitScannedWork()">Ghép PDF &amp; Nộp bài hoàn chỉnh</button>
+            <button class="btn btn-outline" onclick="clearScannerPages()">Xóa tất cả trang</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ========================== KHU VỰC GIÁO VIÊN ========================== -->
+    <section id="teacherArea" class="hidden">
+      <div id="teacherLoginCard" class="card" style="max-width:480px;margin:0 auto;">
+        <h2>Đăng nhập Giáo viên quản trị</h2>
+        <p class="muted">Trang quản trị riêng chỉ giáo viên truy cập. Không chia sẻ bảng tính quản trị hay mật khẩu vào vùng AI đọc.</p>
+        <div class="field">
+          <label for="teacherPass">Mật khẩu giáo viên</label>
+          <input id="teacherPass" type="password" placeholder="Nhập mật khẩu" onkeydown="if(event.key==='Enter')teacherLogin()" />
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" onclick="teacherLogin()">Vào khu vực giáo viên</button>
+          <span id="demoTeacherHint" class="muted"></span>
+        </div>
+      </div>
+
+      <div id="teacherDash" class="hidden">
+        <div class="card">
+          <div class="row" style="justify-content:space-between;">
+            <div>
+              <h2 style="margin-bottom:2px;">Bảng điều khiển Giáo viên · An Phúc GAS</h2>
+              <div class="muted" id="teacherSyncInfo">Chưa có thông tin đồng bộ gần nhất.</div>
+            </div>
+            <div class="row">
+              <button class="btn btn-accent btn-sm" onclick="teacherSyncNow()">Đồng bộ ngay</button>
+              <button class="btn btn-outline btn-sm" onclick="exportScoresCsv()">Xuất CSV điểm</button>
+              <button class="btn btn-danger btn-sm" onclick="logout('teacher')">Đăng xuất</button>
+            </div>
+          </div>
+
+          <div class="grid-4" style="margin-top:14px;" id="teacherStatsGrid"></div>
+          <div id="storageWarnBox" class="alert alert-warn hidden" style="margin-top:12px;"></div>
+        </div>
+
+        <div class="card">
+          <div class="tabs">
+            <button class="btn btn-sm tab-btn active" onclick="switchTeacherTab('submissions', this)">Bài nộp &amp; 2 AI</button>
+            <button class="btn btn-sm tab-btn" onclick="switchTeacherTab('alerts', this)">Cần xử lý (<span id="alertCountTab">0</span>)</button>
+            <button class="btn btn-sm tab-btn" onclick="switchTeacherTab('reviews', this)">Chấm lại (<span id="reviewCountTab">0</span>)</button>
+            <button class="btn btn-sm tab-btn" onclick="switchTeacherTab('batches', this)">Đợt thi &amp; Đề</button>
+            <button class="btn btn-sm tab-btn" onclick="switchTeacherTab('roster', this)">Nhập danh sách Tat_ca</button>
+            <button class="btn btn-sm tab-btn" onclick="switchTeacherTab('students', this)">Học sinh &amp; PIN</button>
+          </div>
+
+          <!-- Tab: Bài nộp & 2 AI -->
+          <div id="tTab_submissions">
+            <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+              <div class="muted">Quy tắc: 0/2 hoặc 1/2 chưa hiện điểm · 8,5 == 8.50 · Ô trống khác 0 · Không lấy trung bình.</div>
+              <button class="btn btn-primary btn-sm" onclick="openManualGradeModal()">+ Giáo viên nhập kết quả</button>
+            </div>
+            <div class="table-wrap" id="teacherSubmissionsTable"></div>
+          </div>
+
+          <!-- Tab: Cần xử lý -->
+          <div id="tTab_alerts" class="hidden">
+            <div class="alert alert-info">Các bài lệch điểm, kết quả REVIEW, thiếu trang, khác thang điểm hoặc bài quan trọng đã khớp 2/2 chờ thầy duyệt công bố.</div>
+            <div id="teacherAlertsList"></div>
+          </div>
+
+          <!-- Tab: Chấm lại -->
+          <div id="tTab_reviews" class="hidden">
+            <div id="teacherReviewsList"></div>
+          </div>
+
+          <!-- Tab: Đợt thi -->
+          <div id="tTab_batches" class="hidden">
+            <div class="grid-2">
+              <div>
+                <h3>Tạo đợt thi mới</h3>
+                <div class="grid-2">
+                  <div class="field"><label>Lớp</label><input id="newBatchClass" value="9A" /></div>
+                  <div class="field"><label>Năm</label><input id="newBatchYear" value="2026" /></div>
+                </div>
+                <div class="grid-2">
+                  <div class="field">
+                    <label>Kỳ</label>
+                    <select id="newBatchTerm">
+                      <option value="CKI">CKI (2. HKI - Cuối kỳ I)</option>
+                      <option value="GKI">GKI</option>
+                      <option value="GKII">GKII</option>
+                      <option value="CKII">CKII</option>
+                    </select>
+                  </div>
+                  <div class="field"><label>Lần</label><input id="newBatchRound" value="1" /></div>
+                </div>
+                <div class="grid-2">
+                  <div class="field"><label>Mã đề (không biến Đề 01 thành Lần 1)</label><input id="newBatchExamCode" value="D01" /></div>
+                  <div class="field">
+                    <label>Loại đợt</label>
+                    <select id="newBatchType">
+                      <option value="PRACTICE">Luyện tập (khớp 2/2 tự công bố)</option>
+                      <option value="IMPORTANT">Quan trọng (thầy duyệt công bố)</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="field"><label>Tên hiển thị</label><input id="newBatchTitle" placeholder="VD: Toán 9A · CKI · Lần 1 · Đề 01" /></div>
+                <div class="field"><label>Mã truy cập lớp (để trống nếu không giới hạn)</label><input id="newBatchAccessCode" placeholder="Tùy chọn" /></div>
+                <button class="btn btn-primary" onclick="teacherCreateBatch()">Tạo đợt thi</button>
+              </div>
+              <div>
+                <h3>Danh sách đợt thi hiện có</h3>
+                <div class="table-wrap" id="teacherBatchesTable"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Tab: Nhập danh sách Tat_ca -->
+          <div id="tTab_roster" class="hidden">
+            <div class="alert alert-info">
+              Chỉ đọc trang <strong>Tat_ca</strong> từ <strong>dòng 4</strong>, cột <strong>B (lớp), C (tên), D (điện thoại), E (ghi chú)</strong>. Không nhập lặp các trang lớp. Đối chiếu lần đầu: <strong>367 học sinh / 345 đủ định dạng / 22 cần kiểm tra</strong>.
+            </div>
+            <div class="field">
+              <label>Nhập từ Google Sheets ID / liên kết (chỉ hoạt động trên Apps Script thật)</label>
+              <div class="row">
+                <input id="rosterSheetIdInput" placeholder="Dán ID hoặc link bảng tính có trang Tat_ca" style="flex:1;" />
+                <button class="btn btn-outline" onclick="importRosterBySheetId(true)">Kiểm tra thử</button>
+                <button class="btn btn-primary" onclick="importRosterBySheetId(false)">Nhập chính thức</button>
+              </div>
+            </div>
+            <hr style="border:none;border-top:1px solid var(--line);margin:14px 0;" />
+            <div class="field">
+              <label>Hoặc chọn tệp CSV (cột: lớp,tên,điện thoại,ghi chú)</label>
+              <input type="file" accept=".csv,.txt" onchange="handleRosterCsvFile(this.files[0]);this.value='';" />
+            </div>
+            <div id="rosterPreviewResult"></div>
+          </div>
+
+          <!-- Tab: Học sinh & PIN -->
+          <div id="tTab_students" class="hidden">
+            <div class="table-wrap" id="teacherStudentsTable"></div>
+          </div>
+        </div>
+
+        <!-- Cấu hình & Mẫu CSV cho 2 AI -->
+        <div class="card">
+          <h3>Kết nối tách biệt cho Gemini &amp; Dot</h3>
+          <div id="teacherConfigIds" class="code-box" style="margin-bottom:10px;"></div>
+          <div class="muted" style="margin-bottom:6px;">Mẫu CSV/Sheets đầu ra dùng chung (không chứa SĐT hay danh sách lớp):</div>
+          <div class="code-box">submission_id,batch_id,version_no,review_round,score,max_score,result_file_id,state,needs_review
+TEST_A01,TEST_9A_CKI_L2_D01,1,0,8.25,10,TEST_FILE_01,FINAL,false</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Modal sửa 4 góc & nắn phối cảnh -->
+  <div id="cropModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <h3 style="margin:0;">Sửa 4 góc &amp; Nắn phối cảnh</h3>
+        <button class="btn btn-outline btn-sm" onclick="closeCropModal()">Hủy</button>
+      </div>
+      <p class="muted">Kéo 4 điểm tròn xanh đến 4 góc tờ giấy làm bài rồi nhấn <strong>Áp dụng nắn phẳng</strong>.</p>
+      <canvas id="cropCanvas"></canvas>
+      <div class="row" style="justify-content:flex-end;margin-top:10px;">
+        <button class="btn btn-outline" onclick="resetCropCorners()">Đặt lại góc</button>
+        <button class="btn btn-primary" onclick="applyPerspectiveCrop()">Áp dụng nắn phẳng</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal giáo viên nhập kết quả thủ công / giả lập AI -->
+  <div id="manualGradeModal" class="modal-backdrop hidden">
+    <div class="modal" style="max-width:520px;">
+      <div class="row" style="justify-content:space-between;">
+        <h3 style="margin:0;">Nhập kết quả chấm (Thủ công / Mô phỏng nguồn AI)</h3>
+        <button class="btn btn-outline btn-sm" onclick="closeManualGradeModal()">Đóng</button>
+      </div>
+      <div class="field"><label>Mã bài nộp (submission_id)</label><input id="mgSubId" /></div>
+      <div class="grid-2">
+        <div class="field"><label>Mã đợt (batch_id)</label><input id="mgBatchId" /></div>
+        <div class="field">
+          <label>Nguồn</label>
+          <select id="mgSource">
+            <option value="GEMINI">GEMINI</option>
+            <option value="DOT">DOT</option>
+            <option value="TEACHER">TEACHER (Thủ công)</option>
+          </select>
+        </div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>Phiên bản (version_no)</label><input id="mgVersion" value="1" /></div>
+        <div class="field"><label>Vòng chấm (review_round)</label><input id="mgRound" value="0" /></div>
+      </div>
+      <div class="grid-2">
+        <div class="field"><label>Điểm (hỗ trợ 8,5 hoặc 8.50; trống ≠ 0)</label><input id="mgScore" placeholder="VD: 8.50" /></div>
+        <div class="field"><label>Thang điểm</label><input id="mgMaxScore" value="10" /></div>
+      </div>
+      <div class="grid-2">
+        <div class="field">
+          <label>Trạng thái</label>
+          <select id="mgState">
+            <option value="FINAL">FINAL</option>
+            <option value="REVIEW">REVIEW</option>
+          </select>
+        </div>
+        <div class="field"><label>ID tệp kết quả (result_file_id)</label><input id="mgFileId" value="RES_DEMO_01" /></div>
+      </div>
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn btn-primary" onclick="submitManualGrade()">Lưu kết quả &amp; Đối chiếu</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modal xem bài đã chấm -->
+  <div id="viewGradedModal" class="modal-backdrop hidden">
+    <div class="modal">
+      <div class="row" style="justify-content:space-between;">
+        <h3 style="margin:0;">Bài đã chấm (Đã xác thực chủ sở hữu)</h3>
+        <button class="btn btn-outline btn-sm" onclick="document.getElementById('viewGradedModal').classList.add('hidden')">Đóng</button>
+      </div>
+      <div id="viewGradedContent" style="margin-top:10px;"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden"></div>
+
+  <script>
+    // =========================================================================
+    // 1. LỚP GIAO TIẾP google.script.run + CHẾ ĐỘ XEM TRƯỚC CỤC BỘ (MOCK)
+    // =========================================================================
+    const IS_GAS = (typeof google !== 'undefined' && google.script && google.script.run);
+    const INITIAL_AREA = '<?!= typeof INITIAL_AREA !== "undefined" ? INITIAL_AREA : "student" ?>';
+    const STORAGE_KEY_MOCK = 'an_phuc_gas_mock_db_v1';
+
+    const __memStore = {};
+    function safeGet(k) {
+      try { return localStorage.getItem(k); } catch (_) { return Object.prototype.hasOwnProperty.call(__memStore, k) ? __memStore[k] : null; }
+    }
+    function safeSet(k, v) {
+      try { localStorage.setItem(k, v); } catch (_) { __memStore[k] = String(v); }
+    }
+    function safeDel(k) {
+      try { localStorage.removeItem(k); } catch (_) { delete __memStore[k]; }
+    }
+
+    let currentArea = INITIAL_AREA === 'teacher' ? 'teacher' : 'student';
+    let studentToken = safeGet('ap_stu_token') || '';
+    let teacherToken = safeGet('ap_tch_token') || '';
+    let currentStudent = null;
+    let activeBatchId = null;
+    let scannedPages = []; // { id, dataUrl, width, height, rotation }
+    let cropState = null;
+
+    if (IS_GAS) {
+      document.getElementById('modeBadge').textContent = 'APPS SCRIPT THẬT';
+      document.getElementById('modeBadge').classList.add('live');
+      document.getElementById('modeDesc').textContent = ' Đang kết nối trực tiếp Google Sheets & Drive riêng tư qua google.script.run';
+    } else {
+      document.getElementById('demoStuHint').innerHTML = 'Thử nhanh: Lớp <strong>9A</strong> · Tên <strong>Nguyễn Minh An</strong> · PIN <strong>0123</strong>';
+      document.getElementById('demoTeacherHint').innerHTML = 'Mật khẩu thử: <strong>AnPhuc@GV2026</strong>';
+    }
+
+    function showToast(msg, type) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.className = 'toast' + (type === 'err' ? ' err' : type === 'ok' ? ' ok' : '');
+      el.classList.remove('hidden');
+      clearTimeout(window.__toastTimer);
+      window.__toastTimer = setTimeout(() => el.classList.add('hidden'), 3600);
+    }
+
+    function apiCall(fnName, ...args) {
+      if (IS_GAS) {
+        return new Promise((resolve, reject) => {
+          const timer = setTimeout(() => reject(new Error('Hết thời gian chờ máy chủ Apps Script (timeout).')), 45000);
+          google.script.run
+            .withSuccessHandler((res) => { clearTimeout(timer); resolve(res); })
+            .withFailureHandler((err) => { clearTimeout(timer); reject(new Error(err && err.message ? err.message : String(err))); })
+            [fnName](...args);
+        });
+      }
+      return mockDispatch(fnName, args);
+    }
+
+    // =========================================================================
+    // 2. MOCK ENGINE CỤC BỘ (ĐỂ XEM TRƯỚC & KIỂM THỬ TOÀN BỘ LUỒNG TRƯỚC KHI DEPLOY)
+    // =========================================================================
+    function getMockDb() {
+      const raw = safeGet(STORAGE_KEY_MOCK);
+      if (raw) {
+        try { return JSON.parse(raw); } catch (_) {}
+      }
+      const seeded = {
+        students: [
+          { owner_id: 'HS_9A0001', class_id: '9A', display_name: 'Nguyễn Minh An', normalized_name: 'nguyen minh an', profile_type: 'OFFICIAL', status: 'ACTIVE', pin: '0123', must_change_pin: true, recovery: '' },
+          { owner_id: 'HS_9A0002', class_id: '9A', display_name: 'Nguyễn Minh An', normalized_name: 'nguyen minh an', profile_type: 'OFFICIAL', status: 'ACTIVE', pin: '4567', must_change_pin: false, recovery: '' },
+          { owner_id: 'HS_9A0003', class_id: '9A', display_name: 'Lê Bảo Ngọc', normalized_name: 'le bao ngoc', profile_type: 'OFFICIAL', status: 'ACTIVE', pin: '0899', must_change_pin: false, recovery: '' },
+          { owner_id: 'HS_9A0004', class_id: '9A', display_name: 'Phạm Đức Anh', normalized_name: 'pham duc anh', profile_type: 'OFFICIAL', status: 'PENDING_PHONE', pin: '', must_change_pin: false, recovery: '' },
+        ],
+        batches: [
+          {
+            batch_id: '2026_9A_CKI_L1_D01', year: '2026', class_id: '9A', category: 'KIEM_TRA',
+            term: 'CKI', round_no: '1', exam_code: 'D01', exam_revision: '1', exam_file_id: 'DEMO_EXAM_01',
+            state: 'OPEN', title: 'Toán 9A · Cuối kỳ I (2. HKI) · Lần 1 · Đề 01',
+            allow_temp_profile: 'true', require_teacher_publish: 'false', exam_type: 'PRACTICE', max_score: '10', class_access_code: '', is_paper_exam: 'true'
+          },
+          {
+            batch_id: '2026_9A_CKI_L2_D01', year: '2026', class_id: '9A', category: 'KIEM_TRA',
+            term: 'CKI', round_no: '2', exam_code: 'D01', exam_revision: '1', exam_file_id: '',
+            state: 'OPEN', title: 'Toán 9A · Cuối kỳ I · Lần 2 · Đề 01 (Bài quan trọng)',
+            allow_temp_profile: 'true', require_teacher_publish: 'true', exam_type: 'IMPORTANT', max_score: '10', class_access_code: '', is_paper_exam: 'false'
+          }
+        ],
+        submissions: [
+          {
+            submission_id: 'TEST_A01', owner_id: 'HS_9A0001', batch_id: '2026_9A_CKI_L1_D01',
+            version_no: '1', input_file_id: 'IN_DEMO_01', page_count: '2',
+            submitted_at: new Date().toISOString(), receipt: 'BN-DEMO0001', state: 'SUBMITTED',
+            client_session_id: 'CS_DEMO_01', file_size_bytes: '420000', review_round: '0'
+          }
+        ],
+        kq_nguon: [
+          { submission_id: 'TEST_A01', batch_id: '2026_9A_CKI_L1_D01', version_no: '1', review_round: '0', source: 'GEMINI', score: '8.50', max_score: '10', file_id: 'FILE_GEM_01', state: 'FINAL', needs_review: 'false' }
+        ],
+        cong_bo: [],
+        cham_lai: [],
+        can_xu_ly: [],
+        sessions: {},
+        last_trigger_run: JSON.stringify({ at: new Date().toISOString(), duration_ms: 420, drive_changes: 0, ai_imported: 1, reconciled_published: 0, alerts_created: 0 }),
+      };
+      safeSet(STORAGE_KEY_MOCK, JSON.stringify(seeded));
+      return seeded;
+    }
+    function saveMockDb(db) { safeSet(STORAGE_KEY_MOCK, JSON.stringify(db)); }
+    function normVn(s) { return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/gi, 'd').toLowerCase().replace(/\s+/g, ' ').trim(); }
+    function parseSc(raw) { if (raw === null || raw === undefined || String(raw).trim() === '') return null; const n = Number(String(raw).trim().replace(',', '.')); return Number.isFinite(n) ? n : null; }
+    function randId(p) { return p + Math.random().toString(36).slice(2, 10).toUpperCase(); }
+
+    function mockReconcile(db) {
+      let published = 0, alerts = 0;
+      db.submissions.forEach((sub) => {
+        const batch = db.batches.find((b) => b.batch_id === sub.batch_id);
+        if (!batch) return;
+        const rel = db.kq_nguon.filter((k) => k.submission_id === sub.submission_id && k.batch_id === sub.batch_id && k.version_no === sub.version_no && k.review_round === sub.review_round);
+        const bySrc = {};
+        rel.forEach((k) => bySrc[k.source] = k);
+        const srcs = Object.keys(bySrc);
+        if (!srcs.length) return;
+        const ensureAl = (reason, refs) => {
+          if (!db.can_xu_ly.some((a) => a.submission_id === sub.submission_id && a.version_no === sub.version_no && a.review_round === sub.review_round && a.reason === reason && a.status === 'OPEN')) {
+            db.can_xu_ly.push({ alert_id: randId('AL_'), submission_id: sub.submission_id, batch_id: sub.batch_id, version_no: sub.version_no, review_round: sub.review_round, reason, source_refs: refs, status: 'OPEN', updated_at: new Date().toISOString() });
+            alerts++;
+          }
+        };
+        if (srcs.some((s) => bySrc[s].state !== 'FINAL' || bySrc[s].needs_review === 'true')) {
+          ensureAl('KET_QUA_TAM_HOAC_CAN_XEM', srcs.map((s) => s + ':' + bySrc[s].score + '(' + bySrc[s].state + ')').join('; '));
+          return;
+        }
+        if (srcs.length < 2) return;
+        const a = bySrc[srcs[0]], b = bySrc[srcs[1]];
+        const na = parseSc(a.score), nb = parseSc(b.score);
+        if (na === null || nb === null) { ensureAl('DIEM_TRONG_HOAC_LOI', a.source + ':' + a.score + ' | ' + b.source + ':' + b.score); return; }
+        if (parseSc(a.max_score) !== parseSc(b.max_score)) { ensureAl('KHAC_THANG_DIEM', a.max_score + ' vs ' + b.max_score); return; }
+        if (Math.abs(na - nb) >= 1e-6) { ensureAl('LECH_DIEM_2_NGUON', a.source + ':' + a.score + ' | ' + b.source + ':' + b.score); return; }
+        if (db.cong_bo.some((p) => p.submission_id === sub.submission_id && p.version_no === sub.version_no && p.review_round === sub.review_round)) return;
+        if (batch.exam_type === 'IMPORTANT' || batch.require_teacher_publish === 'true' || Number(sub.review_round) > 0) {
+          ensureAl('KHOP_2_2_CHO_GIAO_VIEN_DUYET', a.source + ':' + a.score + ' == ' + b.source + ':' + b.score);
+          return;
+        }
+        db.cong_bo.push({ publication_id: randId('PUB_'), submission_id: sub.submission_id, version_no: sub.version_no, review_round: sub.review_round, score: String(na), max_score: a.max_score, chosen_file_id: a.file_id || 'DEMO_PDF', chosen_source: a.source, published_at: new Date().toISOString(), state: 'PUBLISHED' });
+        published++;
+      });
+      return { published, alerts };
+    }
+
+    async function mockDispatch(fn, args) {
+      const db = getMockDb();
+      if (fn === 'apiGetPublicStatus') {
+        const cls = [...new Set([...db.students.map((s) => s.class_id), ...db.batches.map((b) => b.class_id)])].filter(Boolean).sort();
+        return { ok: true, classes: cls, mode: 'local_mock' };
+      }
+      if (fn === 'apiVerifyToken') {
+        const s = db.sessions[args[0]];
+        return s ? { ok: true, session: s } : { ok: false };
+      }
+      if (fn === 'apiLogout') { delete db.sessions[args[0]]; saveMockDb(db); return { ok: true }; }
+      if (fn === 'apiTeacherLogin') {
+        if (args[0] !== 'AnPhuc@GV2026') return { ok: false, error: 'Mật khẩu sai (mật khẩu xem trước: AnPhuc@GV2026).' };
+        const tok = randId('TT_');
+        db.sessions[tok] = { role: 'TEACHER', owner_id: 'TEACHER_ADMIN', display_name: 'Giáo viên quản trị' };
+        saveMockDb(db);
+        return { ok: true, token: tok, session: db.sessions[tok] };
+      }
+      if (fn === 'apiStudentLogin') {
+        const { class_id, full_name, pin } = args[0] || {};
+        const cands = db.students.filter((s) => normVn(s.class_id) === normVn(class_id) && s.normalized_name === normVn(full_name) && s.profile_type === 'OFFICIAL');
+        if (!cands.length) return { ok: false, error: 'Không tìm thấy hồ sơ khớp trong lớp này.' };
+        const match = cands.find((s) => s.pin && s.pin === String(pin || '').trim());
+        if (!match) return { ok: false, error: 'PIN không chính xác (giữ nguyên số 0 đầu).' };
+        const tok = randId('ST_');
+        db.sessions[tok] = { role: 'STUDENT', owner_id: match.owner_id, class_id: match.class_id, display_name: match.display_name, profile_type: match.profile_type, must_change_pin: match.must_change_pin };
+        saveMockDb(db);
+        return { ok: true, token: tok, session: db.sessions[tok] };
+      }
+      if (fn === 'apiCreateTempProfile') {
+        const { class_id, full_name } = args[0] || {};
+        const oid = randId('TMP_');
+        const rec = randId('KP-');
+        db.students.push({ owner_id: oid, class_id, display_name: full_name, normalized_name: normVn(full_name), profile_type: 'TEMP', status: 'TEMP_PENDING', pin: '', recovery: rec });
+        const tok = randId('ST_');
+        db.sessions[tok] = { role: 'STUDENT', owner_id: oid, class_id, display_name: full_name, profile_type: 'TEMP', must_change_pin: false };
+        saveMockDb(db);
+        return { ok: true, token: tok, recovery_code: rec, session: db.sessions[tok] };
+      }
+      if (fn === 'apiRecoverTempProfile') {
+        const code = String(args[0] || '').trim().toUpperCase();
+        const found = db.students.find((s) => s.recovery && s.recovery === code);
+        if (!found) return { ok: false, error: 'Mã khôi phục không hợp lệ.' };
+        const tok = randId('ST_');
+        db.sessions[tok] = { role: 'STUDENT', owner_id: found.owner_id, class_id: found.class_id, display_name: found.display_name, profile_type: found.profile_type };
+        saveMockDb(db);
+        return { ok: true, token: tok, session: db.sessions[tok] };
+      }
+      if (fn === 'apiChangeOwnPin') {
+        const s = db.sessions[args[0]];
+        const stu = db.students.find((x) => x.owner_id === s.owner_id);
+        if (!stu || stu.pin !== String(args[1])) return { ok: false, error: 'PIN hiện tại không đúng.' };
+        stu.pin = String(args[2]); stu.must_change_pin = false; saveMockDb(db);
+        return { ok: true, message: 'Đã đổi PIN thành công.' };
+      }
+      if (fn === 'apiStudentListBatches') {
+        const s = db.sessions[args[0]];
+        const code = String(args[1] || '').trim().toUpperCase();
+        const list = db.batches.filter((b) => b.state === 'OPEN' && (normVn(b.class_id) === normVn(s.class_id) || b.class_id === 'CHUNG') && (!b.class_access_code || b.class_access_code.toUpperCase() === code)).map((b) => {
+          const latest = db.submissions.filter((x) => x.owner_id === s.owner_id && x.batch_id === b.batch_id).slice(-1)[0] || null;
+          let stText = 'Chưa nộp', score = null, pubId = null;
+          if (latest) {
+            const pub = db.cong_bo.find((p) => p.submission_id === latest.submission_id && p.version_no === latest.version_no && p.review_round === latest.review_round && p.state === 'PUBLISHED');
+            if (pub) { stText = 'Đã công bố'; score = pub.score; pubId = pub.publication_id; }
+            else {
+              const cnt = new Set(db.kq_nguon.filter((k) => k.submission_id === latest.submission_id && k.version_no === latest.version_no && k.review_round === latest.review_round && k.state === 'FINAL').map((k) => k.source)).size;
+              stText = cnt === 0 ? 'Đã nộp' : cnt === 1 ? 'Đã nhận 1/2 kết quả' : 'Đang đối soát / chờ thầy duyệt';
+            }
+          }
+          return {
+            batch_id: b.batch_id, title: b.title, term: b.term, round_no: b.round_no, exam_code: b.exam_code,
+            is_paper_exam: b.is_paper_exam === 'true',
+            latest_submission: latest ? { submission_id: latest.submission_id, version_no: latest.version_no, review_round: latest.review_round, page_count: latest.page_count, submitted_at: latest.submitted_at, receipt: latest.receipt, status_text: stText, score, max_score: b.max_score, publication_id: pubId, can_view_graded: Boolean(pubId) } : null
+          };
+        });
+        return { ok: true, batches: list };
+      }
+      if (fn === 'apiStudentFinalizeSubmission') {
+        const s = db.sessions[args[0]];
+        const p = args[1] || {};
+        const dup = db.submissions.find((x) => x.client_session_id === p.client_session_id && x.owner_id === s.owner_id);
+        if (dup) return { ok: true, duplicate_prevented: true, submission: dup };
+        const ver = db.submissions.filter((x) => x.owner_id === s.owner_id && x.batch_id === p.batch_id).length + 1;
+        const rec = {
+          submission_id: randId('SUB_'), owner_id: s.owner_id, batch_id: p.batch_id, version_no: String(ver),
+          input_file_id: randId('PDF_'), page_count: String(p.page_count || 1), submitted_at: new Date().toISOString(),
+          receipt: randId('BN-'), state: 'SUBMITTED', client_session_id: p.client_session_id,
+          file_size_bytes: String(Math.round((p.merged_pdf_base64 || '').length * 0.75)), review_round: '0'
+        };
+        db.submissions.push(rec); saveMockDb(db);
+        return { ok: true, submission: rec };
+      }
+      if (fn === 'apiStudentViewGradedFile') {
+        const s = db.sessions[args[0]];
+        const pub = db.cong_bo.find((p) => p.publication_id === args[1]);
+        if (!pub) return { ok: false, error: 'Chưa có bản công bố.' };
+        const sub = db.submissions.find((x) => x.submission_id === pub.submission_id);
+        if (!sub || sub.owner_id !== s.owner_id) return { ok: false, error: 'FORBIDDEN: Không thể xem bài người khác.' };
+        return { ok: true, file_name: pub.chosen_file_id + '.pdf', mime_type: 'text/plain', demo_info: 'Đã xác thực chủ ' + s.owner_id + ' cho bản công bố ' + pub.publication_id + ' (điểm: ' + pub.score + '/' + pub.max_score + ', nguồn chọn: ' + pub.chosen_source + '). Khi triển khai lên Apps Script thật, PDF/ảnh đã chấm sẽ mở trực tiếp tại đây qua Blob cục bộ.' };
+      }
+      if (fn === 'apiStudentRequestReview') {
+        const s = db.sessions[args[0]];
+        const p = args[1] || {};
+        const pub = db.cong_bo.find((x) => x.publication_id === p.publication_id);
+        const sub = pub && db.submissions.find((x) => x.submission_id === pub.submission_id);
+        if (!sub || sub.owner_id !== s.owner_id) return { ok: false, error: 'Không hợp lệ.' };
+        const nextRound = String((parseInt(sub.review_round || '0', 10) || 0) + 1);
+        sub.review_round = nextRound;
+        db.cham_lai.push({ request_id: randId('CL_'), publication_id: p.publication_id, submission_id: sub.submission_id, batch_id: sub.batch_id, owner_id: s.owner_id, review_round: nextRound, question: p.question, page: p.page, reason: p.reason, status: 'PENDING', teacher_reply: '', created_at: new Date().toISOString() });
+        saveMockDb(db);
+        return { ok: true, review_round: nextRound, message: 'Đã tạo yêu cầu chấm lại vòng ' + nextRound + '. Điểm cũ được giữ nguyên.' };
+      }
+      if (fn === 'apiTeacherGetDashboard') {
+        const totalBytes = db.submissions.reduce((a, x) => a + Number(x.file_size_bytes || 0), 0);
+        return {
+          ok: true,
+          stats: {
+            students_total: db.students.length, students_official: db.students.filter((x) => x.profile_type === 'OFFICIAL').length,
+            students_temp: db.students.filter((x) => x.profile_type === 'TEMP').length,
+            students_pending_phone: db.students.filter((x) => x.status === 'PENDING_PHONE').length,
+            batches_open: db.batches.filter((b) => b.state === 'OPEN').length,
+            submissions_total: db.submissions.length,
+            published_total: db.cong_bo.filter((p) => p.state === 'PUBLISHED').length,
+            alerts_open: db.can_xu_ly.filter((a) => a.status === 'OPEN').length,
+            reviews_pending: db.cham_lai.filter((r) => r.status === 'PENDING').length,
+            storage_est_mb: Math.round((totalBytes / 1048576) * 100) / 100,
+            storage_warning: false,
+          },
+          last_trigger_run: db.last_trigger_run,
+          config_ids: {
+            spreadsheet_id: '(Tạo tự động khi chạy setupAnPhucSystem)',
+            root_folder_id: '1c0BHPgULiCm5R3AHcIv3K0KPxAqxHJ6Q (khuyến nghị kiểm tra quyền)',
+            gemini_sheet_id: '(Tệp trung gian riêng cho Gemini)',
+            dot_sheet_id: '(Tệp trung gian riêng cho Dot)',
+            gemini_out_folder_id: '(04_Dau_Ra_Gemini)',
+            dot_out_folder_id: '(05_Dau_Ra_Dot)',
+          },
+          batches: db.batches,
+          submissions: db.submissions.slice().reverse().map((s) => {
+            const stu = db.students.find((x) => x.owner_id === s.owner_id) || {};
+            const pub = db.cong_bo.find((p) => p.submission_id === s.submission_id && p.version_no === s.version_no && p.review_round === s.review_round && p.state === 'PUBLISHED');
+            return { ...s, student_name: stu.display_name || s.owner_id, class_id: stu.class_id || '', profile_type: stu.profile_type || '', kq_sources: db.kq_nguon.filter((k) => k.submission_id === s.submission_id && k.version_no === s.version_no && k.review_round === s.review_round), published_score: pub ? pub.score : '', publication_id: pub ? pub.publication_id : '' };
+          }),
+          alerts: db.can_xu_ly.filter((a) => a.status === 'OPEN'),
+          reviews: db.cham_lai.filter((r) => r.status === 'PENDING'),
+          students: db.students,
+        };
+      }
+      if (fn === 'apiTeacherSyncNow') {
+        const rec = mockReconcile(db);
+        db.last_trigger_run = JSON.stringify({ at: new Date().toISOString(), duration_ms: 310, drive_changes: 0, ai_imported: 0, reconciled_published: rec.published, alerts_created: rec.alerts });
+        saveMockDb(db);
+        return { ok: true, reconcile: rec };
+      }
+      if (fn === 'apiTeacherManualGrade') {
+        const p = args[1] || {};
+        const idx = db.kq_nguon.findIndex((k) => k.submission_id === p.submission_id && k.batch_id === p.batch_id && k.version_no === String(p.version_no || '1') && k.review_round === String(p.review_round || '0') && k.source === p.source);
+        const item = { submission_id: p.submission_id, batch_id: p.batch_id, version_no: String(p.version_no || '1'), review_round: String(p.review_round || '0'), source: p.source, score: String(p.score ?? ''), max_score: String(p.max_score || '10'), file_id: p.result_file_id || 'RES_01', state: p.state || 'FINAL', needs_review: p.needs_review ? 'true' : 'false' };
+        if (idx >= 0) db.kq_nguon[idx] = item; else db.kq_nguon.push(item);
+        const rec = mockReconcile(db);
+        saveMockDb(db);
+        return { ok: true, reconcile: rec };
+      }
+      if (fn === 'apiTeacherPublishDecision') {
+        const p = args[1] || {};
+        const ex = db.cong_bo.find((x) => x.submission_id === p.submission_id && x.version_no === String(p.version_no) && x.review_round === String(p.review_round));
+        if (ex) { ex.score = String(p.score); ex.state = 'PUBLISHED'; ex.published_at = new Date().toISOString(); }
+        else db.cong_bo.push({ publication_id: randId('PUB_'), submission_id: p.submission_id, version_no: String(p.version_no), review_round: String(p.review_round), score: String(p.score), max_score: String(p.max_score || '10'), chosen_file_id: p.chosen_file_id || 'TEACHER_PDF', chosen_source: p.chosen_source || 'TEACHER', published_at: new Date().toISOString(), state: 'PUBLISHED' });
+        db.can_xu_ly.forEach((a) => { if (a.submission_id === p.submission_id && a.version_no === String(p.version_no) && a.review_round === String(p.review_round)) a.status = 'RESOLVED'; });
+        saveMockDb(db);
+        return { ok: true };
+      }
+      if (fn === 'apiTeacherReplyReview') {
+        const r = db.cham_lai.find((x) => x.request_id === args[1]);
+        if (r) { r.status = args[2] || 'DONE'; r.teacher_reply = args[3] || ''; }
+        saveMockDb(db); return { ok: true };
+      }
+      if (fn === 'apiTeacherCreateBatch') {
+        const p = args[1] || {};
+        const bid = (p.year + '_' + p.class_id + '_' + p.term + '_L' + p.round_no + '_' + p.exam_code).replace(/[^A-Za-z0-9_]/g, '').toUpperCase();
+        db.batches.push({ batch_id: bid, year: p.year, class_id: p.class_id, category: 'KIEM_TRA', term: p.term, round_no: p.round_no, exam_code: p.exam_code, state: 'OPEN', title: p.title || bid, allow_temp_profile: 'true', require_teacher_publish: p.exam_type === 'PRACTICE' ? 'false' : 'true', exam_type: p.exam_type || 'IMPORTANT', max_score: '10', class_access_code: p.class_access_code || '', is_paper_exam: 'false' });
+        saveMockDb(db); return { ok: true, batch_id: bid };
+      }
+      if (fn === 'apiTeacherUpdateBatchState') {
+        const b = db.batches.find((x) => x.batch_id === args[1]);
+        if (b) b.state = args[2]; saveMockDb(db); return { ok: true };
+      }
+      if (fn === 'apiTeacherImportRosterRows') {
+        const rows = args[1] || []; const dry = Boolean(args[2]);
+        let valid = 0, review = 0, inserted = 0; const issues = [];
+        rows.forEach((r, i) => {
+          const d = String(r.phone || '').replace(/\D/g, '');
+          const ok = Boolean(r.class_id && r.display_name && d.length >= 9 && d.length <= 12);
+          if (ok) valid++; else { review++; issues.push({ row_no: i + 4, class_id: r.class_id, display_name: r.display_name, reason: !r.class_id ? 'Thiếu lớp' : !r.display_name ? 'Thiếu tên' : 'SĐT thiếu/sai định dạng' }); }
+          if (!dry) {
+            db.students.push({ owner_id: randId('HS_'), class_id: r.class_id, display_name: r.display_name, normalized_name: normVn(r.display_name), profile_type: 'OFFICIAL', status: ok ? 'ACTIVE' : 'PENDING_PHONE', pin: ok ? d.slice(-4) : '', must_change_pin: ok, recovery: '' });
+            inserted++;
+          }
+        });
+        if (!dry) saveMockDb(db);
+        return { ok: true, dry_run: dry, summary: { total_rows: rows.length, valid_format: valid, needs_review: review, inserted, skipped_existing: 0, expected_check: { total: 367, valid: 345, review: 22 } }, issues };
+      }
+      if (fn === 'apiTeacherResetStudentPin') {
+        const s = db.students.find((x) => x.owner_id === args[1]);
+        if (s) { s.pin = String(args[2]); s.must_change_pin = true; }
+        saveMockDb(db); return { ok: true, message: 'Đã đặt lại PIN (xem trước).' };
+      }
+      if (fn === 'apiTeacherRevokeStudentSessions') { return { ok: true, revoked_count: 1 }; }
+      if (fn === 'apiTeacherExportScoresCsv') {
+        const lines = ['owner_id,class_id,display_name,batch_id,submission_id,version_no,review_round,score,max_score,state'];
+        db.submissions.forEach((s) => {
+          const stu = db.students.find((x) => x.owner_id === s.owner_id) || {};
+          const pub = db.cong_bo.find((p) => p.submission_id === s.submission_id && p.version_no === s.version_no && p.review_round === s.review_round && p.state === 'PUBLISHED');
+          lines.push([s.owner_id, stu.class_id || '', stu.display_name || '', s.batch_id, s.submission_id, s.version_no, s.review_round, pub ? pub.score : '', pub ? pub.max_score : '', pub ? 'PUBLISHED' : 'PENDING'].map((c) => '"' + String(c).replace(/"/g, '""') + '"').join(','));
+        });
+        return { ok: true, csv: lines.join('\r\n'), filename: 'diem_an_phuc_preview.csv' };
+      }
+      return { ok: false, error: 'Chưa hỗ trợ hàm mô phỏng: ' + fn };
+    }
+
+    // =========================================================================
+    // 3. ĐIỀU HƯỚNG & ĐĂNG NHẬP
+    // =========================================================================
+    function switchArea(area) {
+      currentArea = area;
+      document.getElementById('studentArea').classList.toggle('hidden', area !== 'student');
+      document.getElementById('teacherArea').classList.toggle('hidden', area !== 'teacher');
+      document.getElementById('navStudentBtn').className = 'btn ' + (area === 'student' ? 'btn-primary' : 'btn-outline');
+      document.getElementById('navTeacherBtn').className = 'btn ' + (area === 'teacher' ? 'btn-primary' : 'btn-outline');
+    }
+
+    function switchStuLoginTab(tab) {
+      ['official', 'temp', 'recover'].forEach((t) => {
+        document.getElementById('stuTab' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('active', t === tab);
+        document.getElementById('stuForm' + t.charAt(0).toUpperCase() + t.slice(1)).classList.toggle('hidden', t !== tab);
+      });
+    }
+
+    async function initApp() {
+      switchArea(currentArea);
+      try {
+        const st = await apiCall('apiGetPublicStatus');
+        if (st && st.classes) {
+          document.getElementById('classSuggestions').innerHTML = st.classes.map((c) => `<option value="${esc(c)}"></option>`).join('');
+        }
+        if (studentToken) {
+          const v = await apiCall('apiVerifyToken', studentToken);
+          if (v.ok && v.session.role === 'STUDENT') showStudentDash(v.session);
+          else { studentToken = ''; safeDel('ap_stu_token'); }
+        }
+        if (teacherToken) {
+          const v = await apiCall('apiVerifyToken', teacherToken);
+          if (v.ok && v.session.role === 'TEACHER') showTeacherDash();
+          else { teacherToken = ''; safeDel('ap_tch_token'); }
+        }
+      } catch (err) {
+        showToast('Không kết nối được máy chủ: ' + (err && err.message ? err.message : err), 'err');
+      }
+    }
+
+    function esc(s) {
+      return String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    }
+
+    async function studentLogin() {
+      const res = await apiCall('apiStudentLogin', {
+        class_id: document.getElementById('stuClass').value.trim(),
+        full_name: document.getElementById('stuName').value.trim(),
+        pin: document.getElementById('stuPin').value.trim(),
+      });
+      if (!res.ok) return showToast(res.error || 'Đăng nhập thất bại', 'err');
+      studentToken = res.token;
+      safeSet('ap_stu_token', studentToken);
+      showStudentDash(res.session);
+      showToast('Đăng nhập thành công!', 'ok');
+    }
+
+    async function createTempProfile() {
+      const res = await apiCall('apiCreateTempProfile', {
+        class_id: document.getElementById('tmpClass').value.trim(),
+        full_name: document.getElementById('tmpName').value.trim(),
+      });
+      if (!res.ok) return showToast(res.error || 'Lỗi tạo hồ sơ tạm', 'err');
+      studentToken = res.token;
+      safeSet('ap_stu_token', studentToken);
+      showStudentDash(res.session, res.recovery_code);
+      showToast('Đã tạo hồ sơ tạm!', 'ok');
+    }
+
+    async function recoverTempProfile() {
+      const res = await apiCall('apiRecoverTempProfile', document.getElementById('recoverCodeInput').value.trim());
+      if (!res.ok) return showToast(res.error || 'Không khôi phục được', 'err');
+      studentToken = res.token;
+      safeSet('ap_stu_token', studentToken);
+      showStudentDash(res.session);
+      showToast('Đã khôi phục hồ sơ tạm!', 'ok');
+    }
+
+    function showStudentDash(session, recoveryCode) {
+      currentStudent = session;
+      document.getElementById('studentLoginCard').classList.add('hidden');
+      document.getElementById('studentDash').classList.remove('hidden');
+      document.getElementById('stuDisplayName').textContent = session.display_name;
+      document.getElementById('stuDisplayClass').textContent = session.class_id;
+      document.getElementById('stuOwnerId').textContent = session.owner_id;
+      document.getElementById('stuProfileBadge').textContent = session.profile_type === 'TEMP' ? 'Hồ sơ tạm' : 'Chính thức';
+      const rn = document.getElementById('recoveryNotice');
+      if (recoveryCode) {
+        rn.innerHTML = `<strong>Hãy lưu mã khôi phục riêng của em:</strong> <code>${esc(recoveryCode)}</code> (dùng khi đổi máy để xem lại lịch sử bài nộp).`;
+        rn.classList.remove('hidden');
+      } else {
+        rn.classList.add('hidden');
+      }
+      if (session.must_change_pin) openPinChangeBox();
+      loadStudentBatches();
+    }
+
+    function openPinChangeBox() { document.getElementById('pinChangeBox').classList.remove('hidden'); }
+    async function changeOwnPin() {
+      const res = await apiCall('apiChangeOwnPin', studentToken, document.getElementById('oldPinInput').value.trim(), document.getElementById('newPinInput').value.trim());
+      if (!res.ok) return showToast(res.error, 'err');
+      document.getElementById('pinChangeBox').classList.add('hidden');
+      showToast(res.message, 'ok');
+    }
+
+    async function logout(who) {
+      if (who === 'student') {
+        if (studentToken) await apiCall('apiLogout', studentToken);
+        studentToken = ''; currentStudent = null;
+        safeDel('ap_stu_token');
+        document.getElementById('studentDash').classList.add('hidden');
+        document.getElementById('studentLoginCard').classList.remove('hidden');
+      } else {
+        if (teacherToken) await apiCall('apiLogout', teacherToken);
+        teacherToken = '';
+        safeDel('ap_tch_token');
+        document.getElementById('teacherDash').classList.add('hidden');
+        document.getElementById('teacherLoginCard').classList.remove('hidden');
+      }
+    }
+
+    async function loadStudentBatches() {
+      const code = document.getElementById('classAccessCodeInput').value.trim();
+      const res = await apiCall('apiStudentListBatches', studentToken, code);
+      if (!res.ok) return showToast(res.error || 'Không tải được danh sách đợt', 'err');
+      const wrap = document.getElementById('studentBatchesList');
+      if (!res.batches.length) {
+        wrap.innerHTML = '<div class="muted">Hiện chưa có đợt thi nào mở cho lớp của em.</div>';
+        return;
+      }
+      wrap.innerHTML = res.batches.map((b) => {
+        const sub = b.latest_submission;
+        const pillCls = !sub ? '' : sub.status_text === 'Đã công bố' ? 'pill-green' : sub.status_text.includes('1/2') ? 'pill-amber' : 'pill-blue';
+        return `<div style="border:1px solid var(--line);border-radius:10px;padding:14px;margin-bottom:10px;">
+          <div class="row" style="justify-content:space-between;">
+            <div>
+              <strong>${esc(b.title)}</strong>
+              <div class="muted">Mã đợt: <code>${esc(b.batch_id)}</code> · Kỳ: ${esc(b.term)} · Lần ${esc(b.round_no)} · Mã đề: ${esc(b.exam_code)} ${b.is_paper_exam ? '· Đề giấy' : ''}</div>
+            </div>
+            <span class="pill ${pillCls}">${sub ? esc(sub.status_text) : 'Chưa nộp'}</span>
+          </div>
+          ${sub ? `<div class="muted" style="margin-top:8px;">
+            Biên nhận: <code>${esc(sub.receipt)}</code> · Bản v${esc(sub.version_no)} · Vòng chấm ${esc(sub.review_round)} · ${esc(sub.page_count)} trang
+            ${sub.score !== null ? ` · <strong style="color:var(--ok);font-size:15px;">Điểm: ${esc(sub.score)}/${esc(sub.max_score)}</strong>` : ''}
+          </div>` : ''}
+          <div class="row" style="margin-top:10px;">
+            <button class="btn btn-primary btn-sm" onclick="openScanner('${esc(b.batch_id)}','${esc(b.title)}')">Quét bài &amp; Nộp</button>
+            ${sub && sub.can_view_graded ? `<button class="btn btn-accent btn-sm" onclick="viewGraded('${esc(sub.publication_id)}')">Xem bài đã chấm</button>` : ''}
+            ${sub && sub.publication_id ? `<button class="btn btn-outline btn-sm" onclick="requestReviewPrompt('${esc(sub.publication_id)}')">Yêu cầu chấm lại</button>` : ''}
+          </div>
+        </div>`;
+      }).join('');
+    }
+
+    async function viewGraded(pubId) {
+      const res = await apiCall('apiStudentViewGradedFile', studentToken, pubId);
+      if (!res.ok) return showToast(res.error, 'err');
+      const box = document.getElementById('viewGradedContent');
+      if (res.demo_info) {
+        box.innerHTML = `<div class="alert alert-ok">${esc(res.demo_info)}</div>`;
+      } else {
+        const bin = atob(res.base64);
+        const arr = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+        const blobUrl = URL.createObjectURL(new Blob([arr], { type: res.mime_type }));
+        box.innerHTML = res.mime_type.includes('image')
+          ? `<img src="${blobUrl}" style="max-width:100%;border-radius:8px;" />`
+          : `<iframe src="${blobUrl}" style="width:100%;height:70vh;border:1px solid var(--line);border-radius:8px;"></iframe>`;
+      }
+      document.getElementById('viewGradedModal').classList.remove('hidden');
+    }
+
+    async function requestReviewPrompt(pubId) {
+      const reason = prompt('Nhập lý do yêu cầu chấm lại (ví dụ: câu 3 cộng thiếu 0.5đ):');
+      if (!reason) return;
+      const question = prompt('Câu số / mục (có thể bỏ trống):', '') || '';
+      const page = prompt('Trang số (có thể bỏ trống):', '') || '';
+      const res = await apiCall('apiStudentRequestReview', studentToken, { publication_id: pubId, reason, question, page });
+      if (!res.ok) return showToast(res.error, 'err');
+      showToast(res.message, 'ok');
+      loadStudentBatches();
+    }
+
+    // =========================================================================
+    // 4. QUÉT BÀI TRÊN TRÌNH DUYỆT (XOAY, SÁNG, NẮN 4 GÓC, GHÉP PDF OFFLINE)
+    // =========================================================================
+    function openScanner(batchId, title) {
+      activeBatchId = batchId;
+      document.getElementById('activeBatchTitle').textContent = title;
+      document.getElementById('scannerCard').classList.remove('hidden');
+      document.getElementById('scannerCard').scrollIntoView({ behavior: 'smooth' });
+      renderScannedPages();
+    }
+    function closeScanner() { document.getElementById('scannerCard').classList.add('hidden'); }
+    function clearScannerPages() { scannedPages = []; renderScannedPages(); }
+
+    function handleScanFiles(files) {
+      Array.from(files || []).forEach((file) => {
+        const reader = new FileReader();
+        reader.onload = (e) => compressImageDataUrl(e.target.result, 1600, 0.82).then((out) => {
+          scannedPages.push({ id: randId('PG_'), dataUrl: out.dataUrl, width: out.width, height: out.height });
+          renderScannedPages();
+        });
+        reader.readAsDataURL(file);
+      });
+    }
+
+    function addSampleScanPage() {
+      const c = document.createElement('canvas');
+      c.width = 800; c.height = 1100;
+      const ctx = c.getContext('2d');
+      ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, c.width, c.height);
+      ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 4; ctx.strokeRect(40, 40, 720, 1020);
+      ctx.fillStyle = '#0f2947'; ctx.font = 'bold 34px sans-serif';
+      ctx.fillText('BÀI LÀM MẪU — TRANG ' + (scannedPages.length + 1), 80, 110);
+      ctx.font = '24px sans-serif'; ctx.fillStyle = '#334155';
+      ctx.fillText('Học sinh: ' + (currentStudent ? currentStudent.display_name : ''), 80, 170);
+      ctx.fillText('Mã đợt: ' + (activeBatchId || ''), 80, 215);
+      for (let y = 290; y < 980; y += 54) {
+        ctx.strokeStyle = '#e2e8f0'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(80, y); ctx.lineTo(720, y); ctx.stroke();
+      }
+      ctx.fillStyle = '#1e3a8a'; ctx.font = '26px sans-serif';
+      ctx.fillText('Câu 1: Ta có x² - 4 = 0 ⇔ (x - 2)(x + 2) = 0', 90, 332);
+      ctx.fillText('⇒ x = 2 hoặc x = -2.', 90, 386);
+      scannedPages.push({ id: randId('PG_'), dataUrl: c.toDataURL('image/jpeg', 0.8), width: c.width, height: c.height });
+      renderScannedPages();
+    }
+
+    function compressImageDataUrl(src, maxSide, quality) {
+      return new Promise((resolve) => {
+        const img = new Image();
+        img.onload = () => {
+          let w = img.width, h = img.height;
+          if (Math.max(w, h) > maxSide) {
+            const scale = maxSide / Math.max(w, h);
+            w = Math.round(w * scale); h = Math.round(h * scale);
+          }
+          const c = document.createElement('canvas'); c.width = w; c.height = h;
+          const ctx = c.getContext('2d');
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve({ dataUrl: c.toDataURL('image/jpeg', quality), width: w, height: h });
+        };
+        img.src = src;
+      });
+    }
+
+    function applyBrightContrast(idx) {
+      const p = scannedPages[idx];
+      const bright = Number(document.getElementById('brightRange').value);
+      const contrast = Number(document.getElementById('contrastRange').value);
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas'); c.width = img.width; c.height = img.height;
+        const ctx = c.getContext('2d'); ctx.drawImage(img, 0, 0);
+        const id = ctx.getImageData(0, 0, c.width, c.height);
+        const d = id.data;
+        const factor = (259 * (contrast + 255)) / (255 * (259 - contrast));
+        for (let i = 0; i < d.length; i += 4) {
+          d[i] = Math.min(255, Math.max(0, factor * (d[i] + bright - 128) + 128));
+          d[i+1] = Math.min(255, Math.max(0, factor * (d[i+1] + bright - 128) + 128));
+          d[i+2] = Math.min(255, Math.max(0, factor * (d[i+2] + bright - 128) + 128));
+        }
+        ctx.putImageData(id, 0, 0);
+        p.dataUrl = c.toDataURL('image/jpeg', 0.82);
+        renderScannedPages();
+      };
+      img.src = p.dataUrl;
+    }
+
+    function rotatePage(idx, deg) {
+      const p = scannedPages[idx];
+      const img = new Image();
+      img.onload = () => {
+        const c = document.createElement('canvas');
+        const swap = Math.abs(deg) === 90;
+        c.width = swap ? img.height : img.width; c.height = swap ? img.width : img.height;
+        const ctx = c.getContext('2d');
+        ctx.translate(c.width / 2, c.height / 2);
+        ctx.rotate((deg * Math.PI) / 180);
+        ctx.drawImage(img, -img.width / 2, -img.height / 2);
+        p.dataUrl = c.toDataURL('image/jpeg', 0.82); p.width = c.width; p.height = c.height;
+        renderScannedPages();
+      };
+      img.src = p.dataUrl;
+    }
+
+    function movePage(idx, dir) {
+      const t = idx + dir;
+      if (t < 0 || t >= scannedPages.length) return;
+      [scannedPages[idx], scannedPages[t]] = [scannedPages[t], scannedPages[idx]];
+      renderScannedPages();
+    }
+
+    function removePage(idx) { scannedPages.splice(idx, 1); renderScannedPages(); }
+
+    function renderScannedPages() {
+      const el = document.getElementById('scannedPagesList');
+      if (!scannedPages.length) {
+        el.innerHTML = '<div class="muted">Chưa có trang nào. Hãy chụp camera, chọn ảnh hoặc bấm "+ Thêm trang mẫu test".</div>';
+        return;
+      }
+      el.innerHTML = scannedPages.map((p, idx) => `
+        <div class="scanner-page">
+          <div class="row" style="justify-content:space-between;">
+            <strong>Trang ${idx + 1} (${p.width}×${p.height})</strong>
+            <div class="row">
+              <button class="btn btn-outline btn-sm" onclick="movePage(${idx},-1)" ${idx===0?'disabled':''}>↑</button>
+              <button class="btn btn-outline btn-sm" onclick="movePage(${idx},1)" ${idx===scannedPages.length-1?'disabled':''}>↓</button>
+              <button class="btn btn-outline btn-sm" onclick="rotatePage(${idx},90)">Xoay 90°</button>
+              <button class="btn btn-outline btn-sm" onclick="applyBrightContrast(${idx})">Chỉnh sáng</button>
+              <button class="btn btn-outline btn-sm" onclick="openCropModal(${idx})">Sửa 4 góc</button>
+              <button class="btn btn-danger btn-sm" onclick="removePage(${idx})">Xóa</button>
+            </div>
+          </div>
+          <img src="${p.dataUrl}" alt="Trang ${idx+1}" />
+        </div>`).join('');
+    }
+
+    // --- Sửa 4 góc & nắn phối cảnh đơn giản (bounding + bilinear warp) ---
+    function openCropModal(idx) {
+      const p = scannedPages[idx];
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.getElementById('cropCanvas');
+        const scale = Math.min(1, 680 / img.width, 460 / img.height);
+        canvas.width = Math.round(img.width * scale);
+        canvas.height = Math.round(img.height * scale);
+        const pad = 20;
+        cropState = {
+          idx, img, scale, dragging: -1,
+          corners: [
+            { x: pad, y: pad },
+            { x: canvas.width - pad, y: pad },
+            { x: canvas.width - pad, y: canvas.height - pad },
+            { x: pad, y: canvas.height - pad },
+          ]
+        };
+        drawCropOverlay();
+        document.getElementById('cropModal').classList.remove('hidden');
+      };
+      img.src = p.dataUrl;
+    }
+    function closeCropModal() { document.getElementById('cropModal').classList.add('hidden'); cropState = null; }
+    function resetCropCorners() {
+      if (!cropState) return;
+      const c = document.getElementById('cropCanvas'), pad = 20;
+      cropState.corners = [{ x: pad, y: pad }, { x: c.width - pad, y: pad }, { x: c.width - pad, y: c.height - pad }, { x: pad, y: c.height - pad }];
+      drawCropOverlay();
+    }
+    function drawCropOverlay() {
+      const canvas = document.getElementById('cropCanvas');
+      const ctx = canvas.getContext('2d');
+      ctx.drawImage(cropState.img, 0, 0, canvas.width, canvas.height);
+      const pts = cropState.corners;
+      ctx.strokeStyle = '#14539a'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.moveTo(pts[0].x, pts[0].y);
+      pts.slice(1).forEach((pt) => ctx.lineTo(pt.x, pt.y)); ctx.closePath(); ctx.stroke();
+      pts.forEach((pt) => {
+        ctx.fillStyle = '#0f766e'; ctx.beginPath(); ctx.arc(pt.x, pt.y, 10, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.stroke();
+      });
+    }
+    const cropCanvasEl = document.getElementById('cropCanvas');
+    cropCanvasEl.addEventListener('pointerdown', (e) => {
+      if (!cropState) return;
+      const rect = cropCanvasEl.getBoundingClientRect();
+      const x = (e.clientX - rect.left) * (cropCanvasEl.width / rect.width);
+      const y = (e.clientY - rect.top) * (cropCanvasEl.height / rect.height);
+      let best = -1, bestD = 26;
+      cropState.corners.forEach((pt, i) => {
+        const d = Math.hypot(pt.x - x, pt.y - y);
+        if (d < bestD) { bestD = d; best = i; }
+      });
+      cropState.dragging = best;
+    });
+    cropCanvasEl.addEventListener('pointermove', (e) => {
+      if (!cropState || cropState.dragging < 0) return;
+      const rect = cropCanvasEl.getBoundingClientRect();
+      cropState.corners[cropState.dragging] = {
+        x: Math.max(0, Math.min(cropCanvasEl.width, (e.clientX - rect.left) * (cropCanvasEl.width / rect.width))),
+        y: Math.max(0, Math.min(cropCanvasEl.height, (e.clientY - rect.top) * (cropCanvasEl.height / rect.height))),
+      };
+      drawCropOverlay();
+    });
+    window.addEventListener('pointerup', () => { if (cropState) cropState.dragging = -1; });
+
+    function applyPerspectiveCrop() {
+      if (!cropState) return;
+      const inv = 1 / cropState.scale;
+      const s = cropState.corners.map((p) => ({ x: p.x * inv, y: p.y * inv }));
+      const dstW = Math.max(200, Math.round(Math.max(Math.hypot(s[1].x-s[0].x, s[1].y-s[0].y), Math.hypot(s[2].x-s[3].x, s[2].y-s[3].y))));
+      const dstH = Math.max(200, Math.round(Math.max(Math.hypot(s[3].x-s[0].x, s[3].y-s[0].y), Math.hypot(s[2].x-s[1].x, s[2].y-s[1].y))));
+      const srcC = document.createElement('canvas'); srcC.width = cropState.img.width; srcC.height = cropState.img.height;
+      const sCtx = srcC.getContext('2d'); sCtx.drawImage(cropState.img, 0, 0);
+      const srcD = sCtx.getImageData(0, 0, srcC.width, srcC.height).data;
+      const dstC = document.createElement('canvas'); dstC.width = dstW; dstC.height = dstH;
+      const dCtx = dstC.getContext('2d'); const dImg = dCtx.createImageData(dstW, dstH); const dData = dImg.data;
+      // Bilinear mapping từ 4 góc quad
+      for (let y = 0; y < dstH; y++) {
+        const v = y / (dstH - 1);
+        for (let x = 0; x < dstW; x++) {
+          const u = x / (dstW - 1);
+          const sx = Math.round((1-u)*(1-v)*s[0].x + u*(1-v)*s[1].x + u*v*s[2].x + (1-u)*v*s[3].x);
+          const sy = Math.round((1-u)*(1-v)*s[0].y + u*(1-v)*s[1].y + u*v*s[2].y + (1-u)*v*s[3].y);
+          const cx = Math.max(0, Math.min(srcC.width - 1, sx));
+          const cy = Math.max(0, Math.min(srcC.height - 1, sy));
+          const si = (cy * srcC.width + cx) * 4;
+          const di = (y * dstW + x) * 4;
+          dData[di] = srcD[si]; dData[di+1] = srcD[si+1]; dData[di+2] = srcD[si+2]; dData[di+3] = 255;
+        }
+      }
+      dCtx.putImageData(dImg, 0, 0);
+      scannedPages[cropState.idx] = { id: scannedPages[cropState.idx].id, dataUrl: dstC.toDataURL('image/jpeg', 0.82), width: dstW, height: dstH };
+      closeCropModal();
+      renderScannedPages();
+      showToast('Đã nắn phẳng phối cảnh!', 'ok');
+    }
+
+    // --- Ghép nhiều ảnh JPEG thành 1 PDF chuẩn ngay trên trình duyệt (0 thư viện ngoài) ---
+    function buildMergedPdfBase64(pages) {
+      const enc = new TextEncoder();
+      const chunks = [];
+      const offsets = [0];
+      let length = 0;
+      const push = (bytes) => { chunks.push(bytes); length += bytes.length; };
+      const pushStr = (s) => push(enc.encode(s));
+      pushStr('%PDF-1.4\n%\xFF\xFF\xFF\xFF\n');
+      const pageCount = pages.length;
+      const pageIds = [];
+      const objs = [];
+      // 1 = Catalog, 2 = Pages
+      objs.push(''); objs.push('');
+      pages.forEach((p) => {
+        const bin = atob(p.dataUrl.split(',')[1]);
+        const imgBytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) imgBytes[i] = bin.charCodeAt(i);
+        const wPt = 595, hPt = Math.round(595 * (p.height / p.width));
+        const imgObjNum = objs.length + 1;
+        objs.push({ header: `${imgObjNum} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.width} /Height ${p.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${imgBytes.length} >>\nstream\n`, bin: imgBytes, footer: `\nendstream\nendobj\n` });
+        const contentStream = `q ${wPt} 0 0 ${hPt} 0 0 cm /Im0 Do Q\n`;
+        const cObjNum = objs.length + 1;
+        objs.push(`${cObjNum} 0 obj\n<< /Length ${contentStream.length} >>\nstream\n${contentStream}endstream\nendobj\n`);
+        const pObjNum = objs.length + 1;
+        pageIds.push(pObjNum);
+        objs.push(`${pObjNum} 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im0 ${imgObjNum} 0 R >> >> /MediaBox [0 0 ${wPt} ${hPt}] /Contents ${cObjNum} 0 R >>\nendobj\n`);
+      });
+      objs[0] = `1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`;
+      objs[1] = `2 0 obj\n<< /Type /Pages /Kids [${pageIds.map((id) => id + ' 0 R').join(' ')}] /Count ${pageCount} >>\nendobj\n`;
+      objs.forEach((o) => {
+        offsets.push(length);
+        if (typeof o === 'string') pushStr(o);
+        else { pushStr(o.header); push(o.bin); pushStr(o.footer); }
+      });
+      const xrefStart = length;
+      pushStr(`xref\n0 ${objs.length + 1}\n0000000000 65535 f \n`);
+      for (let i = 1; i <= objs.length; i++) {
+        pushStr(String(offsets[i]).padStart(10, '0') + ' 00000 n \n');
+      }
+      pushStr(`trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xrefStart}\n%%EOF`);
+      const merged = new Uint8Array(length);
+      let pos = 0;
+      chunks.forEach((c) => { merged.set(c, pos); pos += c.length; });
+      let b64 = '';
+      for (let i = 0; i < merged.length; i += 8192) {
+        b64 += String.fromCharCode.apply(null, merged.subarray(i, i + 8192));
+      }
+      return btoa(b64);
+    }
+
+    async function submitScannedWork() {
+      if (!activeBatchId || !scannedPages.length) return showToast('Vui lòng thêm ít nhất 1 trang bài làm.', 'err');
+      const btn = document.getElementById('btnSubmitScan');
+      const box = document.getElementById('uploadProgressBox');
+      btn.disabled = true; box.classList.remove('hidden');
+      try {
+        box.textContent = 'Đang ghép ' + scannedPages.length + ' trang thành 1 tệp PDF hoàn chỉnh trên thiết bị...';
+        const mergedPdfBase64 = buildMergedPdfBase64(scannedPages);
+        const clientSessionId = 'CS_' + activeBatchId + '_' + scannedPages.map((p) => p.id).join('').slice(0, 12);
+        box.textContent = 'Đang gửi bài làm lên máy chủ và cấp biên nhận...';
+        const res = await apiCall('apiStudentFinalizeSubmission', studentToken, {
+          batch_id: activeBatchId,
+          client_session_id: clientSessionId,
+          page_count: scannedPages.length,
+          merged_pdf_base64: mergedPdfBase64,
+        });
+        if (!res.ok) throw new Error(res.error || 'Nộp bài thất bại.');
+        box.className = 'alert alert-ok';
+        box.innerHTML = `<strong>Đã nộp bài thành công!</strong> Biên nhận: <code>${esc(res.submission.receipt)}</code> · Mã bài: <code>${esc(res.submission.submission_id)}</code> (v${esc(res.submission.version_no)}).`;
+        scannedPages = [];
+        renderScannedPages();
+        loadStudentBatches();
+        showToast('Đã nộp bài thành công!', 'ok');
+      } catch (err) {
+        box.className = 'alert alert-err';
+        box.textContent = 'Lỗi nộp bài: ' + err.message;
+        showToast(err.message, 'err');
+      } finally {
+        btn.disabled = false;
+      }
+    }
+
+    // =========================================================================
+    // 5. KHU VỰC GIÁO VIÊN
+    // =========================================================================
+    async function teacherLogin() {
+      const res = await apiCall('apiTeacherLogin', document.getElementById('teacherPass').value);
+      if (!res.ok) return showToast(res.error, 'err');
+      teacherToken = res.token;
+      safeSet('ap_tch_token', teacherToken);
+      showTeacherDash();
+      showToast('Đăng nhập giáo viên thành công!', 'ok');
+    }
+
+    function showTeacherDash() {
+      document.getElementById('teacherLoginCard').classList.add('hidden');
+      document.getElementById('teacherDash').classList.remove('hidden');
+      loadTeacherDashboard();
+    }
+
+    function switchTeacherTab(name, btn) {
+      ['submissions', 'alerts', 'reviews', 'batches', 'roster', 'students'].forEach((t) => {
+        document.getElementById('tTab_' + t).classList.toggle('hidden', t !== name);
+      });
+      if (btn) {
+        btn.parentElement.querySelectorAll('.tab-btn').forEach((b) => b.classList.remove('active'));
+        btn.classList.add('active');
+      }
+    }
+
+    async function loadTeacherDashboard() {
+      const res = await apiCall('apiTeacherGetDashboard', teacherToken);
+      if (!res.ok) return showToast(res.error || 'Không tải được dữ liệu', 'err');
+      const s = res.stats;
+      document.getElementById('teacherStatsGrid').innerHTML = `
+        <div class="stat"><div class="val">${s.students_total}</div><div class="lbl">Học sinh (${s.students_temp} tạm · ${s.students_pending_phone} chờ SĐT)</div></div>
+        <div class="stat"><div class="val">${s.submissions_total}</div><div class="lbl">Bài nộp (${s.batches_open} đợt đang mở)</div></div>
+        <div class="stat"><div class="val">${s.published_total}</div><div class="lbl">Đã công bố điểm</div></div>
+        <div class="stat"><div class="val">${s.alerts_open}</div><div class="lbl">Cần xử lý · ${s.storage_est_mb} MB ước tính</div></div>
+      `;
+      document.getElementById('alertCountTab').textContent = s.alerts_open;
+      document.getElementById('reviewCountTab').textContent = s.reviews_pending;
+      document.getElementById('storageWarnBox').classList.toggle('hidden', !s.storage_warning);
+      if (res.last_trigger_run) {
+        try {
+          const lt = JSON.parse(res.last_trigger_run);
+          document.getElementById('teacherSyncInfo').textContent = `Đồng bộ gần nhất: ${lt.at} · ${lt.duration_ms}ms · Công bố mới: ${lt.reconciled_published} · Cảnh báo: ${lt.alerts_created}`;
+        } catch (_) {}
+      }
+      document.getElementById('teacherConfigIds').textContent = JSON.stringify(res.config_ids, null, 2);
+
+      // Bảng bài nộp
+      document.getElementById('teacherSubmissionsTable').innerHTML = `<table>
+        <thead><tr><th>Mã bài</th><th>Học sinh</th><th>Đợt / Vòng</th><th>Gemini</th><th>Dot</th><th>Công bố</th><th>Thao tác</th></tr></thead>
+        <tbody>${res.submissions.map((sub) => {
+          const gem = sub.kq_sources.find((k) => k.source === 'GEMINI');
+          const dot = sub.kq_sources.find((k) => k.source === 'DOT');
+          return `<tr>
+            <td><code>${esc(sub.submission_id)}</code><div class="muted">v${esc(sub.version_no)} · ${esc(sub.receipt)}</div></td>
+            <td><strong>${esc(sub.student_name)}</strong><div class="muted">${esc(sub.class_id)} · ${esc(sub.profile_type)}</div></td>
+            <td>${esc(sub.batch_id)}<div class="muted">Vòng ${esc(sub.review_round)}</div></td>
+            <td>${gem ? `<span class="pill ${gem.state==='FINAL'?'pill-green':'pill-amber'}">${esc(gem.score)} (${esc(gem.state)})</span>` : '<span class="muted">—</span>'}</td>
+            <td>${dot ? `<span class="pill ${dot.state==='FINAL'?'pill-green':'pill-amber'}">${esc(dot.score)} (${esc(dot.state)})</span>` : '<span class="muted">—</span>'}</td>
+            <td>${sub.published_score ? `<strong style="color:var(--ok)">${esc(sub.published_score)}</strong>` : '<span class="muted">Chờ</span>'}</td>
+            <td><button class="btn btn-outline btn-sm" onclick="openManualGradeModal('${esc(sub.submission_id)}','${esc(sub.batch_id)}','${esc(sub.version_no)}','${esc(sub.review_round)}')">Nhập điểm</button></td>
+          </tr>`;
+        }).join('')}</tbody>
+      </table>`;
+
+      // Cần xử lý
+      document.getElementById('teacherAlertsList').innerHTML = res.alerts.length ? res.alerts.map((a) => `
+        <div style="border:1px solid #fcd34d;background:#fffbeb;border-radius:10px;padding:12px;margin-bottom:10px;">
+          <div class="row" style="justify-content:space-between;">
+            <div><strong>${esc(a.reason)}</strong> · <code>${esc(a.submission_id)}</code> (v${esc(a.version_no)}, vòng ${esc(a.review_round)})</div>
+            <button class="btn btn-primary btn-sm" onclick="resolveAlertPrompt('${esc(a.submission_id)}','${esc(a.version_no)}','${esc(a.review_round)}')">Duyệt &amp; Công bố</button>
+          </div>
+          <div class="muted" style="margin-top:4px;">Đối chiếu: ${esc(a.source_refs)}</div>
+        </div>`).join('') : '<div class="muted">Không có bài nào đang chờ xử lý.</div>';
+
+      // Chấm lại
+      document.getElementById('teacherReviewsList').innerHTML = res.reviews.length ? res.reviews.map((r) => `
+        <div style="border:1px solid var(--line);border-radius:10px;padding:12px;margin-bottom:10px;">
+          <strong><code>${esc(r.submission_id)}</code> · Vòng ${esc(r.review_round)}</strong> (Câu: ${esc(r.question || '—')}, Trang: ${esc(r.page || '—')})
+          <div>Lý do: ${esc(r.reason)}</div>
+          <div class="row" style="margin-top:8px;">
+            <button class="btn btn-primary btn-sm" onclick="replyReview('${esc(r.request_id)}','DONE')">Đánh dấu đã xử lý</button>
+          </div>
+        </div>`).join('') : '<div class="muted">Chưa có yêu cầu chấm lại nào.</div>';
+
+      // Đợt thi
+      document.getElementById('teacherBatchesTable').innerHTML = `<table>
+        <thead><tr><th>Mã đợt</th><th>Lớp</th><th>Loại</th><th>Trạng thái</th><th></th></tr></thead>
+        <tbody>${res.batches.map((b) => `<tr>
+          <td><strong>${esc(b.title)}</strong><div class="muted"><code>${esc(b.batch_id)}</code></div></td>
+          <td>${esc(b.class_id)}</td>
+          <td>${b.exam_type === 'PRACTICE' ? 'Luyện tập' : 'Quan trọng'}</td>
+          <td><span class="pill ${b.state==='OPEN'?'pill-green':''}">${esc(b.state)}</span></td>
+          <td><button class="btn btn-outline btn-sm" onclick="toggleBatchState('${esc(b.batch_id)}','${b.state==='OPEN'?'CLOSED':'OPEN'}')">${b.state==='OPEN'?'Đóng':'Mở'}</button></td>
+        </tr>`).join('')}</tbody>
+      </table>`;
+
+      // Học sinh
+      document.getElementById('teacherStudentsTable').innerHTML = `<table>
+        <thead><tr><th>owner_id</th><th>Lớp</th><th>Họ tên</th><th>Loại</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+        <tbody>${res.students.map((st) => `<tr>
+          <td><code>${esc(st.owner_id)}</code></td>
+          <td>${esc(st.class_id)}</td>
+          <td>${esc(st.display_name)}</td>
+          <td>${esc(st.profile_type)}</td>
+          <td><span class="pill ${st.status==='ACTIVE'?'pill-green':'pill-amber'}">${esc(st.status)}</span></td>
+          <td class="row">
+            <button class="btn btn-outline btn-sm" onclick="resetStudentPinPrompt('${esc(st.owner_id)}')">Đổi PIN</button>
+            <button class="btn btn-outline btn-sm" onclick="revokeSessions('${esc(st.owner_id)}')">Thu hồi phiên</button>
+          </td>
+        </tr>`).join('')}</tbody>
+      </table>`;
+    }
+
+    async function teacherSyncNow() {
+      const res = await apiCall('apiTeacherSyncNow', teacherToken);
+      if (!res.ok) return showToast(res.error, 'err');
+      showToast('Đã đồng bộ & đối chiếu xong!', 'ok');
+      loadTeacherDashboard();
+    }
+
+    function openManualGradeModal(subId, batchId, ver, round) {
+      document.getElementById('mgSubId').value = subId || '';
+      document.getElementById('mgBatchId').value = batchId || '';
+      document.getElementById('mgVersion').value = ver || '1';
+      document.getElementById('mgRound').value = round || '0';
+      document.getElementById('manualGradeModal').classList.remove('hidden');
+    }
+    function closeManualGradeModal() { document.getElementById('manualGradeModal').classList.add('hidden'); }
+    async function submitManualGrade() {
+      const res = await apiCall('apiTeacherManualGrade', teacherToken, {
+        submission_id: document.getElementById('mgSubId').value.trim(),
+        batch_id: document.getElementById('mgBatchId').value.trim(),
+        source: document.getElementById('mgSource').value,
+        version_no: document.getElementById('mgVersion').value.trim(),
+        review_round: document.getElementById('mgRound').value.trim(),
+        score: document.getElementById('mgScore').value.trim(),
+        max_score: document.getElementById('mgMaxScore').value.trim(),
+        state: document.getElementById('mgState').value,
+        result_file_id: document.getElementById('mgFileId').value.trim(),
+      });
+      if (!res.ok) return showToast(res.error, 'err');
+      closeManualGradeModal();
+      showToast('Đã lưu kết quả & chạy đối chiếu!', 'ok');
+      loadTeacherDashboard();
+    }
+
+    async function resolveAlertPrompt(subId, ver, round) {
+      const score = prompt('Nhập điểm chính thức thầy quyết định công bố:');
+      if (score === null || score.trim() === '') return;
+      const note = prompt('Ghi chú quyết định (tùy chọn):', 'Đã duyệt 2 bản') || '';
+      const res = await apiCall('apiTeacherPublishDecision', teacherToken, {
+        submission_id: subId, version_no: ver, review_round: round, score, max_score: '10', chosen_source: 'TEACHER', resolution_note: note,
+      });
+      if (!res.ok) return showToast(res.error, 'err');
+      showToast('Đã công bố điểm chính thức!', 'ok');
+      loadTeacherDashboard();
+    }
+
+    async function replyReview(reqId, status) {
+      const reply = prompt('Phản hồi cho học sinh:', 'Đã kiểm tra và chấm lại.') || '';
+      const res = await apiCall('apiTeacherReplyReview', teacherToken, reqId, status, reply);
+      if (!res.ok) return showToast(res.error, 'err');
+      loadTeacherDashboard();
+    }
+
+    async function teacherCreateBatch() {
+      const res = await apiCall('apiTeacherCreateBatch', teacherToken, {
+        class_id: document.getElementById('newBatchClass').value.trim(),
+        year: document.getElementById('newBatchYear').value.trim(),
+        term: document.getElementById('newBatchTerm').value,
+        round_no: document.getElementById('newBatchRound').value.trim(),
+        exam_code: document.getElementById('newBatchExamCode').value.trim(),
+        exam_type: document.getElementById('newBatchType').value,
+        title: document.getElementById('newBatchTitle').value.trim(),
+        class_access_code: document.getElementById('newBatchAccessCode').value.trim(),
+      });
+      if (!res.ok) return showToast(res.error, 'err');
+      showToast('Đã tạo đợt: ' + res.batch_id, 'ok');
+      loadTeacherDashboard();
+    }
+
+    async function toggleBatchState(bid, next) {
+      await apiCall('apiTeacherUpdateBatchState', teacherToken, bid, next);
+      loadTeacherDashboard();
+    }
+
+    async function importRosterBySheetId(dryRun) {
+      const id = document.getElementById('rosterSheetIdInput').value.trim();
+      if (!id) return showToast('Vui lòng dán ID/link Google Sheets danh sách.', 'err');
+      const res = await apiCall('apiTeacherImportRosterFromSheetId', teacherToken, id, dryRun);
+      renderRosterResult(res);
+    }
+
+    function handleRosterCsvFile(file) {
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async (e) => {
+        const lines = String(e.target.result).split(/\r?\n/).filter((l) => l.trim());
+        const rows = lines.slice(1).map((line, i) => {
+          const cols = line.split(/,(?=(?:[^"]*"[^"]*")*[^"]*$)/).map((c) => c.replace(/^"|"$/g, '').trim());
+          return { row_no: i + 4, class_id: cols[0] || '', display_name: cols[1] || '', phone: cols[2] || '', note: cols[3] || '' };
+        });
+        const res = await apiCall('apiTeacherImportRosterRows', teacherToken, rows, false);
+        renderRosterResult(res);
+        loadTeacherDashboard();
+      };
+      reader.readAsText(file, 'UTF-8');
+    }
+
+    function renderRosterResult(res) {
+      if (!res.ok) return showToast(res.error, 'err');
+      const sm = res.summary;
+      document.getElementById('rosterPreviewResult').innerHTML = `
+        <div class="alert alert-ok">
+          <strong>${res.dry_run ? 'Kết quả kiểm tra thử' : 'Đã nhập danh sách'}:</strong>
+          Tổng <strong>${sm.total_rows}</strong> dòng · Đủ định dạng: <strong>${sm.valid_format}</strong> · Cần kiểm tra: <strong>${sm.needs_review}</strong> · Đã thêm mới: <strong>${sm.inserted}</strong>
+          <div class="muted">Mốc đối chiếu lần đầu: 367 tổng / 345 đủ định dạng / 22 cần kiểm tra.</div>
+        </div>
+        ${res.issues && res.issues.length ? `<div class="muted">Một số dòng cần kiểm tra: ${res.issues.slice(0,8).map((x) => `dòng ${x.row_no} (${esc(x.display_name)}: ${esc(x.reason)})`).join(', ')}</div>` : ''}`;
+    }
+
+    async function resetStudentPinPrompt(ownerId) {
+      const pin = prompt('Nhập PIN mới (4–8 số, giữ số 0 đầu):');
+      if (!pin) return;
+      const res = await apiCall('apiTeacherResetStudentPin', teacherToken, ownerId, pin);
+      if (!res.ok) return showToast(res.error, 'err');
+      showToast(res.message, 'ok');
+    }
+
+    async function revokeSessions(ownerId) {
+      const res = await apiCall('apiTeacherRevokeStudentSessions', teacherToken, ownerId);
+      showToast('Đã thu hồi ' + (res.revoked_count || 0) + ' phiên.', 'ok');
+    }
+
+    async function exportScoresCsv() {
+      const res = await apiCall('apiTeacherExportScoresCsv', teacherToken, '');
+      if (!res.ok) return showToast(res.error, 'err');
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(['\uFEFF' + res.csv], { type: 'text/csv;charset=utf-8;' }));
+      a.download = res.filename || 'diem_an_phuc.csv';
+      a.click();
+      showToast('Đã xuất tệp CSV (ô chưa có điểm giữ trống)!', 'ok');
+    }
+
+    initApp();
+  </script>
+</body>
+</html>
