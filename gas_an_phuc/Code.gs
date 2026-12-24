@@ -117,6 +117,93 @@ const BRIDGE_SHEET_HEADERS = {
 };
 
 // ============================================================================
+// 0. HÀM CÀI ĐẶT 1 CLICK (ĐẶT ĐẦU TIÊN ĐỂ ĐƯỢC CHỌN SẴN KHI BẤM RUN)
+// ============================================================================
+
+function setupAnPhucSystem(optionalRootFolderId, optionalTeacherPassword) {
+  const props = PropertiesService.getScriptProperties();
+  if (!props.getProperty('SERVER_PEPPER')) {
+    props.setProperty('SERVER_PEPPER', Utilities.getUuid() + Utilities.getUuid());
+  }
+  props.setProperty('CATALOG_SPREADSHEET_ID', CATALOG_SPREADSHEET_ID);
+  props.setProperty('CATALOG_TAB', CATALOG_TAB);
+
+  let ssId = props.getProperty('SPREADSHEET_ID');
+  let ss = ssId ? SpreadsheetApp.openById(ssId) : SpreadsheetApp.create('AN_PHUC_QUAN_TRI_RIENG_TU_V2');
+  ssId = ss.getId();
+  props.setProperty('SPREADSHEET_ID', ssId);
+
+  Object.keys(SHEET_HEADERS).forEach((name) => {
+    let sh = ss.getSheetByName(name);
+    if (!sh) sh = ss.insertSheet(name);
+    const headers = SHEET_HEADERS[name];
+    if (sh.getLastRow() === 0) {
+      sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#e8eef7');
+      sh.setFrozenRows(1);
+    }
+    sh.getRange(1, 1, Math.max(sh.getMaxRows(), 2), headers.length).setNumberFormat('@');
+    if (name.startsWith('_')) sh.hideSheet();
+  });
+
+  const def = ss.getSheetByName('Sheet1') || ss.getSheetByName('Trang tính1');
+  if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
+
+  const rootFolderId = optionalRootFolderId || props.getProperty('ROOT_FOLDER_ID') || ROOT_FOLDER_ID;
+  props.setProperty('ROOT_FOLDER_ID', rootFolderId);
+  const rootFolder = DriveApp.getFolderById(rootFolderId);
+
+  const subs = {
+    TEMP_UPLOAD_FOLDER_ID: '_V2_Tam_Upload_Ngoai_AI',
+    AI_INPUT_FOLDER_ID: '_V2_Dau_Vao_AI_Hoan_Chinh',
+    GEMINI_OUT_FOLDER_ID: '_V2_Dau_Ra_Gemini',
+    DOT_OUT_FOLDER_ID: '_V2_Dau_Ra_Dot',
+  };
+  Object.keys(subs).forEach((k) => {
+    let f = null;
+    const oldId = props.getProperty(k);
+    if (oldId) { try { f = DriveApp.getFolderById(oldId); } catch (_) { f = null; } }
+    if (!f) {
+      f = getOrCreateChildFolder_(rootFolder, subs[k]);
+      props.setProperty(k, f.getId());
+    }
+  });
+
+  ensureBridgeSheet_(props, 'GEMINI_SHEET_ID', 'AN_PHUC_V2_TRUNG_GIAN_GEMINI');
+  ensureBridgeSheet_(props, 'DOT_SHEET_ID', 'AN_PHUC_V2_TRUNG_GIAN_DOT');
+
+  // Đặt mật khẩu giáo viên (mặc định Anhphuc01@)
+  const salt = Utilities.getUuid();
+  props.setProperty('TEACHER_PASS_SALT', salt);
+  props.setProperty('TEACHER_PASS_HASH', hashSecret_(optionalTeacherPassword || 'Anhphuc01@', salt));
+  if (!props.getProperty('PREFERRED_RESULT_SOURCE')) props.setProperty('PREFERRED_RESULT_SOURCE', 'GEMINI');
+
+  // Đồng bộ lần đầu cả CAY_THU_MUC (122 thư mục) & AnPhuc_CenterDB_V5!Students (368 học sinh)
+  let catalogSync = null;
+  try { catalogSync = syncCatalogFromSourceSheetInternal_(true); } catch (err) { catalogSync = { ok: false, error: String(err) }; }
+  let rosterSync = null;
+  try { rosterSync = syncRosterFromCenterDbInternal_(); } catch (err) { rosterSync = { ok: false, error: String(err) }; }
+  let triggerRes = null;
+  try { triggerRes = setupSyncTrigger5Min(); } catch (err) { triggerRes = { ok: false, error: String(err) }; }
+
+  const out = {
+    ok: true,
+    version: APP_VERSION,
+    spreadsheet_id: ssId,
+    spreadsheet_url: ss.getUrl(),
+    root_folder_id: rootFolderId,
+    catalog_spreadsheet_id: CATALOG_SPREADSHEET_ID,
+    roster_spreadsheet_id: ROSTER_SPREADSHEET_ID,
+    gemini_sheet_id: props.getProperty('GEMINI_SHEET_ID'),
+    dot_sheet_id: props.getProperty('DOT_SHEET_ID'),
+    catalog_sync: catalogSync,
+    roster_sync: rosterSync,
+    trigger: triggerRes,
+  };
+  Logger.log(JSON.stringify(out, null, 2));
+  return out;
+}
+
+// ============================================================================
 // 1. WEB APP ENTRY POINT & JSON API BRIDGE (0-VND BACKEND CHO VERCEL)
 // ============================================================================
 
@@ -220,96 +307,7 @@ function doPost(e) {
   }
 }
 
-// ============================================================================
-// 2. KHỞI TẠO HỆ THỐNG V2.0 (CHẠY 1 LẦN TRONG EDITOR)
-// ============================================================================
-
-function setupAnPhucSystem(optionalRootFolderId, optionalTeacherPassword) {
-  const props = PropertiesService.getScriptProperties();
-  if (!props.getProperty('SERVER_PEPPER')) {
-    props.setProperty('SERVER_PEPPER', Utilities.getUuid() + Utilities.getUuid());
-  }
-  props.setProperty('CATALOG_SPREADSHEET_ID', CATALOG_SPREADSHEET_ID);
-  props.setProperty('CATALOG_TAB', CATALOG_TAB);
-
-  let ssId = props.getProperty('SPREADSHEET_ID');
-  let ss = ssId ? SpreadsheetApp.openById(ssId) : SpreadsheetApp.create('AN_PHUC_QUAN_TRI_RIENG_TU_V2');
-  ssId = ss.getId();
-  props.setProperty('SPREADSHEET_ID', ssId);
-
-  Object.keys(SHEET_HEADERS).forEach((name) => {
-    let sh = ss.getSheetByName(name);
-    if (!sh) sh = ss.insertSheet(name);
-    const headers = SHEET_HEADERS[name];
-    if (sh.getLastRow() === 0) {
-      sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#e8eef7');
-      sh.setFrozenRows(1);
-    }
-    sh.getRange(1, 1, Math.max(sh.getMaxRows(), 2), headers.length).setNumberFormat('@');
-    if (name.startsWith('_')) sh.hideSheet();
-  });
-
-  const def = ss.getSheetByName('Sheet1') || ss.getSheetByName('Trang tính1');
-  if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
-
-  const rootFolderId = optionalRootFolderId || props.getProperty('ROOT_FOLDER_ID') || ROOT_FOLDER_ID;
-  props.setProperty('ROOT_FOLDER_ID', rootFolderId);
-  const rootFolder = DriveApp.getFolderById(rootFolderId);
-
-  const subs = {
-    TEMP_UPLOAD_FOLDER_ID: '_V2_Tam_Upload_Ngoai_AI',
-    AI_INPUT_FOLDER_ID: '_V2_Dau_Vao_AI_Hoan_Chinh',
-    GEMINI_OUT_FOLDER_ID: '_V2_Dau_Ra_Gemini',
-    DOT_OUT_FOLDER_ID: '_V2_Dau_Ra_Dot',
-  };
-  Object.keys(subs).forEach((k) => {
-    let f = null;
-    const oldId = props.getProperty(k);
-    if (oldId) { try { f = DriveApp.getFolderById(oldId); } catch (_) { f = null; } }
-    if (!f) {
-      f = getOrCreateChildFolder_(rootFolder, subs[k]);
-      props.setProperty(k, f.getId());
-    }
-  });
-
-  ensureBridgeSheet_(props, 'GEMINI_SHEET_ID', 'AN_PHUC_V2_TRUNG_GIAN_GEMINI');
-  ensureBridgeSheet_(props, 'DOT_SHEET_ID', 'AN_PHUC_V2_TRUNG_GIAN_DOT');
-
-  if (optionalTeacherPassword || !props.getProperty('TEACHER_PASS_HASH')) {
-    const salt = Utilities.getUuid();
-    props.setProperty('TEACHER_PASS_SALT', salt);
-    props.setProperty('TEACHER_PASS_HASH', hashSecret_(optionalTeacherPassword || 'Anhphuc01@', salt));
-  }
-  if (!props.getProperty('PREFERRED_RESULT_SOURCE')) props.setProperty('PREFERRED_RESULT_SOURCE', 'GEMINI');
-
-  // Đồng bộ lần đầu từ Google Sheet danh mục đã có (CAY_THU_MUC) & danh sách học sinh (AnPhuc_CenterDB_V5!Students)
-  let catalogSync = null;
-  try {
-    catalogSync = syncCatalogFromSourceSheetInternal_(true);
-  } catch (err) {
-    catalogSync = { ok: false, error: String(err) };
-  }
-  let rosterSync = null;
-  try {
-    rosterSync = syncRosterFromCenterDbInternal_();
-  } catch (err) {
-    rosterSync = { ok: false, error: String(err) };
-  }
-
-  return {
-    ok: true,
-    version: APP_VERSION,
-    spreadsheet_id: ssId,
-    spreadsheet_url: ss.getUrl(),
-    root_folder_id: rootFolderId,
-    catalog_spreadsheet_id: CATALOG_SPREADSHEET_ID,
-    roster_spreadsheet_id: ROSTER_SPREADSHEET_ID,
-    gemini_sheet_id: props.getProperty('GEMINI_SHEET_ID'),
-    dot_sheet_id: props.getProperty('DOT_SHEET_ID'),
-    catalog_sync: catalogSync,
-    roster_sync: rosterSync,
-  };
-}
+// (Hàm setupAnPhucSystem đã được đưa lên đầu tệp để chọn sẵn khi bấm Run)
 
 function ensureBridgeSheet_(props, propKey, title) {
   let id = props.getProperty(propKey);

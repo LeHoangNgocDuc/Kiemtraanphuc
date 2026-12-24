@@ -1833,6 +1833,7 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             raise HTTPException(status_code=400, detail="Không tìm thấy dòng thư mục hợp lệ trong tệp CSV (cần cột B..L chứa FOLDER_ID).")
         with db.connect() as conn:
             res = _sync_catalog_records_into_db(conn, records, f"csv:{file.filename}")
+            _set_config(conn, "last_sync_error", "")
             conn.commit()
         cache.clear()
         return {"ok": True, **res}
@@ -1848,6 +1849,7 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
         records = parse_sheet_rows_to_records(rows)
         with db.connect() as conn:
             res = _sync_catalog_records_into_db(conn, records, "api_rows_push")
+            _set_config(conn, "last_sync_error", "")
             conn.commit()
         cache.clear()
         return {"ok": True, **res}
