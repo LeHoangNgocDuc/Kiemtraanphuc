@@ -859,6 +859,32 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             hit = cache.get()
             if hit is not None:
                 return hit
+
+        with db.connect() as conn:
+            row_cnt = conn.execute("SELECT COUNT(*) AS cnt FROM v2_catalog_rows").fetchone()["cnt"]
+            last_attempt_str = _get_config(conn, "last_auto_sync_attempt_ts", "0")
+            try:
+                last_attempt_ts = float(last_attempt_str)
+            except ValueError:
+                last_attempt_ts = 0.0
+
+        import time as _time
+        # Tự động thử đồng bộ 1 lần từ nguồn thật (Sheets API / GAS Bridge / CSV export) nếu bảng rỗng (giãn cách >= 60s)
+        if row_cnt == 0 and (_time.time() - last_attempt_ts >= 60.0):
+            with db.connect() as conn:
+                _set_config(conn, "last_auto_sync_attempt_ts", str(_time.time()))
+                conn.commit()
+            try:
+                fetched, src = fetch_catalog_from_google_sheets(settings)
+                with db.connect() as conn:
+                    _sync_catalog_records_into_db(conn, fetched, src)
+                    _set_config(conn, "last_sync_error", "")
+                    conn.commit()
+            except Exception as exc:
+                with db.connect() as conn:
+                    _set_config(conn, "last_sync_error", str(exc)[:600])
+                    conn.commit()
+
         with db.connect() as conn:
             confirmed_raw = _get_config(conn, "confirmed_folder_slots_json", "{}")
             try:
@@ -869,6 +895,7 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             cls_rows = {r["class_id"]: dict(r) for r in conn.execute("SELECT * FROM v2_classes").fetchall()}
             last_sync = _get_config(conn, "last_catalog_sync_at", "")
             last_src = _get_config(conn, "last_catalog_source", "unconfigured")
+            last_err = _get_config(conn, "last_sync_error", "")
 
         analysis = build_catalog_analysis(rows, confirmed_map)
         # Bổ sung cờ has_roster / allow_self_register từ v2_classes (tuyệt đối KHÔNG trả tên hay SĐT)
@@ -904,6 +931,7 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             "hidden_rows_filtered": analysis["hidden_rows_filtered"],
             "last_sync_at": last_sync,
             "last_source": last_src,
+            "last_sync_error": last_err,
             "catalog_spreadsheet_id": CATALOG_SPREADSHEET_ID,
             "root_folder_id": ROOT_FOLDER_ID,
             "cache_ttl_sec": 60,
@@ -924,6 +952,7 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             "total_folders_indexed": cat["total_rows"],
             "last_sync_at": cat["last_sync_at"],
             "last_source": cat["last_source"],
+            "last_sync_error": cat["last_sync_error"],
             "catalog_spreadsheet_id": cat["catalog_spreadsheet_id"],
             "root_folder_id": cat["root_folder_id"],
         }
@@ -1045,6 +1074,11 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
                 )
 
             grade = cls["grade"] if cls else (re.match(r"^(10|11|12|[6-9])", class_id).group(1) if re.match(r"^(10|11|12|[6-9])", class_id) else "")
+            if not cls:
+                conn.execute(
+                    "INSERT OR IGNORE INTO v2_classes(class_id, grade, school_year, has_roster, allow_self_register, updated_at) VALUES(?,?,?,?,?,?)",
+                    (class_id, grade, "Năm học 2026–2027", 0, 1, now_vn_iso()),
+                )
             owner_id = _rand_code("TMP_", 8)
             recovery_code = _rand_code("KP-", 8)
             salt = secrets.token_hex(12)
@@ -1566,6 +1600,7 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             reviews = [dict(r) for r in conn.execute("SELECT * FROM v2_cham_lai ORDER BY created_at DESC").fetchall()]
             last_sync_at = _get_config(conn, "last_catalog_sync_at", "")
             last_sync_src = _get_config(conn, "last_catalog_source", "chưa đồng bộ")
+            last_sync_error = _get_config(conn, "last_sync_error", "")
 
         # Xây dựng ma trận bài nộp (gồm cả học sinh CHƯA NỘP ở đợt đang mở)
         stu_map = {s["owner_id"]: s for s in students}
@@ -1632,6 +1667,7 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
                 "regrade_pending_count": sum(1 for r in reviews if r["status"] in ("PENDING", "IN_PROGRESS")),
                 "last_sync_at": last_sync_at,
                 "last_sync_source": last_sync_src,
+                "last_sync_error": last_sync_error,
             },
             "storage_by_year_mb": {k: round(v / (1024 * 1024), 2) for k, v in storage_by_year.items()},
             "classes": classes,
@@ -1654,12 +1690,18 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
         try:
             records, src = fetch_catalog_from_google_sheets(settings)
         except Exception as exc:
+            err_msg = str(exc)
+            with db.connect() as conn:
+                _set_config(conn, "last_sync_error", err_msg[:600])
+                conn.commit()
+            cache.clear()
             raise HTTPException(
                 status_code=503,
-                detail=f"Chưa đọc được Google Sheet trực tiếp ({CATALOG_SPREADSHEET_ID}): {exc}. Thầy có thể chia sẻ quyền đọc cho Service Account hoặc tải CSV từ trang CAY_THU_MUC.",
+                detail=f"Chưa đọc được Google Sheet trực tiếp ({CATALOG_SPREADSHEET_ID}): {err_msg}",
             )
         with db.connect() as conn:
             res = _sync_catalog_records_into_db(conn, records, src)
+            _set_config(conn, "last_sync_error", "")
             conn.commit()
         cache.clear()
         return {"ok": True, **res}

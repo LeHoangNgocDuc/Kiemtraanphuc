@@ -115,12 +115,80 @@ const BRIDGE_SHEET_HEADERS = {
 };
 
 // ============================================================================
-// 1. WEB APP ENTRY POINT
+// 1. WEB APP ENTRY POINT & JSON API BRIDGE (0-VND BACKEND CHO VERCEL)
 // ============================================================================
 
+const GAS_API_WHITELIST = {
+  apiGetPublicStatus: apiGetPublicStatus,
+  apiGetCatalogRowsPublic: apiGetCatalogRowsPublic,
+  apiVerifyToken: apiVerifyToken,
+  apiLogout: apiLogout,
+  apiStudentLogin: apiStudentLogin,
+  apiCreateTempProfile: apiCreateTempProfile,
+  apiRecoverTempProfile: apiRecoverTempProfile,
+  apiStudentHome: apiStudentHome,
+  apiStudentFinalizeSubmission: apiStudentFinalizeSubmission,
+  apiStudentViewResult: apiStudentViewResult,
+  apiStudentRequestReview: apiStudentRequestReview,
+  apiTeacherLogin: apiTeacherLogin,
+  apiTeacherGetDashboard: apiTeacherGetDashboard,
+  apiTeacherSyncCatalog: apiTeacherSyncCatalog,
+  apiTeacherCheckExamFiles: apiTeacherCheckExamFiles,
+  apiTeacherUpdateBatch: apiTeacherUpdateBatch,
+  apiTeacherPreviewStudent: apiTeacherPreviewStudent,
+  apiTeacherManualGrade: apiTeacherManualGrade,
+  apiTeacherPublishDecision: apiTeacherPublishDecision,
+  apiTeacherImportRosterRows: apiTeacherImportRosterRows,
+};
+
+function jsonOut_(obj) {
+  return ContentService.createTextOutput(JSON.stringify(obj))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+/**
+ * Chỉ trả về siêu dữ liệu thư mục KHÔNG ẨN từ CAY_THU_MUC (không bao giờ trả tên/SĐT học sinh).
+ */
+function apiGetCatalogRowsPublic() {
+  try {
+    const records = readSourceCatalogRecords_(false);
+    const filtered = records
+      .filter((r) => !isHiddenFolder_(r.folder_name, r.phan_loai, r.path))
+      .map((r) => ({
+        grade: r.grade || '',
+        class_id: r.class_id || '',
+        folder_name: r.folder_name || '',
+        drive_url: r.drive_url || '',
+        school_year: r.school_year || '',
+        level: r.level || '',
+        phan_loai: r.phan_loai || '',
+        path: r.path || '',
+        folder_id: r.folder_id || '',
+        parent_id: r.parent_id || '',
+        status: r.status || 'ACTIVE',
+      }));
+    return {
+      ok: true,
+      catalog_spreadsheet_id: CATALOG_SPREADSHEET_ID,
+      catalog_tab: CATALOG_TAB,
+      count: filtered.length,
+      records: filtered,
+    };
+  } catch (err) {
+    return { ok: false, error: String(err && err.message ? err.message : err), records: [] };
+  }
+}
+
 function doGet(e) {
-  const tpl = HtmlService.createTemplateFromFile('Index');
   const params = (e && e.parameter) || {};
+  if (params.api === '1') {
+    const action = String(params.action || 'status').trim();
+    if (action === 'catalog_rows') {
+      return jsonOut_(apiGetCatalogRowsPublic());
+    }
+    return jsonOut_(apiGetPublicStatus());
+  }
+  const tpl = HtmlService.createTemplateFromFile('Index');
   tpl.INITIAL_BATCH = String(params.dot || '').replace(/[^A-Za-z0-9_\-]/g, '');
   tpl.INITIAL_AREA = params.khu === 'giao-vien' ? 'teacher' : 'student';
   tpl.APP_VERSION = APP_VERSION;
@@ -129,6 +197,23 @@ function doGet(e) {
     .setTitle('An Phúc Education · Cổng Nộp Bài Kiểm Tra V2.0')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=5');
+}
+
+function doPost(e) {
+  try {
+    const bodyText = (e && e.postData && e.postData.contents) || '{}';
+    const payload = JSON.parse(bodyText);
+    const action = String(payload.action || '').trim();
+    const args = Array.isArray(payload.args) ? payload.args : [];
+    const fn = GAS_API_WHITELIST[action];
+    if (typeof fn !== 'function') {
+      return jsonOut_({ ok: false, error: 'ACTION_NOT_ALLOWED: ' + action });
+    }
+    const result = fn.apply(null, args);
+    return jsonOut_(result === undefined ? { ok: true } : result);
+  } catch (err) {
+    return jsonOut_({ ok: false, error: String(err && err.message ? err.message : err) });
+  }
 }
 
 // ============================================================================

@@ -1,13 +1,20 @@
 import React, { useEffect, useState } from 'react';
 import { apiFetch } from '../api';
 
+interface ClassDetail {
+  class_id: string;
+  has_roster: boolean;
+  allow_self_register: boolean;
+}
+
 interface GradeItem {
   grade: string;
   label: string;
   classes: string[];
-  class_details: { class_id: string; has_roster: boolean; allow_self_register: boolean }[];
+  class_details: ClassDetail[];
 }
 
+const DEFAULT_GRADES = ['6', '7', '8', '9', '10', '11', '12'];
 const GRADE_EMOJI: Record<string, string> = {
   '6': '📘', '7': '📗', '8': '📙', '9': '📕', '10': '📘', '11': '📗', '12': '📙',
 };
@@ -23,23 +30,80 @@ const STATUS_STYLE: Record<string, { bg: string; fg: string }> = {
   UPCOMING: { bg: '#e2e8f0', fg: '#475569' },
 };
 
+// Ghép nhiều ảnh JPEG thành 1 tệp PDF chuẩn ngay trên trình duyệt (0 thư viện ngoài, 0 tải server)
+function buildPdfBase64(pages: { dataUrl: string; width: number; height: number }[]): string {
+  const enc = new TextEncoder();
+  const chunks: Uint8Array[] = [];
+  const offsets: number[] = [0];
+  let len = 0;
+  const push = (b: Uint8Array) => { chunks.push(b); len += b.length; };
+  push(enc.encode('%PDF-1.4\n'));
+  const objs: Array<string | { h: string; b: Uint8Array; f: string }> = ['', ''];
+  const pids: number[] = [];
+  pages.forEach((p) => {
+    const bin = atob(p.dataUrl.split(',')[1]);
+    const arr = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+    const w = 595;
+    const h = Math.round((595 * p.height) / p.width);
+    const imgN = objs.length + 1;
+    objs.push({
+      h: `${imgN} 0 obj\n<< /Type /XObject /Subtype /Image /Width ${p.width} /Height ${p.height} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${arr.length} >>\nstream\n`,
+      b: arr,
+      f: `\nendstream\nendobj\n`,
+    });
+    const cs = `q ${w} 0 0 ${h} 0 0 cm /Im0 Do Q\n`;
+    const cN = objs.length + 1;
+    objs.push(`${cN} 0 obj\n<< /Length ${cs.length} >>\nstream\n${cs}endstream\nendobj\n`);
+    const pN = objs.length + 1;
+    pids.push(pN);
+    objs.push(`${pN} 0 obj\n<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Im0 ${imgN} 0 R >> >> /MediaBox [0 0 ${w} ${h}] /Contents ${cN} 0 R >>\nendobj\n`);
+  });
+  objs[0] = `1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n`;
+  objs[1] = `2 0 obj\n<< /Type /Pages /Kids [${pids.map((i) => `${i} 0 R`).join(' ')}] /Count ${pages.length} >>\nendobj\n`;
+  objs.forEach((o) => {
+    offsets.push(len);
+    if (typeof o === 'string') push(enc.encode(o));
+    else { push(enc.encode(o.h)); push(o.b); push(enc.encode(o.f)); }
+  });
+  const xr = len;
+  push(
+    enc.encode(
+      `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` +
+        offsets.slice(1).map((x) => `${String(x).padStart(10, '0')} 00000 n \n`).join('') +
+        `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${xr}\n%%EOF`
+    )
+  );
+  const all = new Uint8Array(len);
+  let pos = 0;
+  chunks.forEach((c) => { all.set(c, pos); pos += c.length; });
+  let s = '';
+  for (let i = 0; i < all.length; i += 8192) {
+    s += String.fromCharCode(...Array.from(all.subarray(i, i + 8192)));
+  }
+  return btoa(s);
+}
+
 export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLegacy?: () => void }> = ({
   initialArea = 'student',
   onOpenLegacy,
 }) => {
   const [area, setArea] = useState<'student' | 'teacher'>(initialArea);
   const [grades, setGrades] = useState<GradeItem[]>([]);
-  const [catalogMeta, setCatalogMeta] = useState<{ total: number; lastSync: string; sheetId: string; src: string }>({
-    total: 0, lastSync: '', sheetId: '1e3fprvbkFUK1Iht4KMbngfkfGQExRdUtaM04ClOgCKk', src: '',
+  const [catalogMeta, setCatalogMeta] = useState<{ total: number; lastSync: string; sheetId: string; src: string; err: string }>({
+    total: 0, lastSync: '', sheetId: '1e3fprvbkFUK1Iht4KMbngfkfGQExRdUtaM04ClOgCKk', src: '', err: '',
   });
   const [toast, setToast] = useState<{ msg: string; err?: boolean } | null>(null);
 
   // Student flow
   const [stuStep, setStuStep] = useState<'grade' | 'class' | 'login' | 'home'>('grade');
   const [selectedGrade, setSelectedGrade] = useState<GradeItem | null>(null);
-  const [selectedClass, setSelectedClass] = useState<{ class_id: string; has_roster: boolean; allow_self_register: boolean } | null>(null);
+  const [selectedClass, setSelectedClass] = useState<ClassDetail | null>(null);
+  const [manualClassInput, setManualClassInput] = useState('');
+  const [loginMode, setLoginMode] = useState<'official' | 'temp' | 'recover'>('official');
   const [fullName, setFullName] = useState('');
   const [pin, setPin] = useState('');
+  const [recoverCode, setRecoverCode] = useState('');
   const [remember, setRemember] = useState(true);
   const [stuToken, setStuToken] = useState<string>(() => localStorage.getItem('ap_v2_stu_tok') || '');
   const [home, setHome] = useState<any | null>(null);
@@ -55,12 +119,16 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
   const [tchToken, setTchToken] = useState<string>(() => localStorage.getItem('ap_v2_tch_tok') || '');
   const [tchPass, setTchPass] = useState('');
   const [tchDash, setTchDash] = useState<any | null>(null);
+  const [syncError, setSyncError] = useState('');
+  const [syncing, setSyncing] = useState(false);
   const [previewClass, setPreviewClass] = useState('');
   const [previewData, setPreviewData] = useState<any | null>(null);
+  const [aiModal, setAiModal] = useState<{ submission_id: string; batch_id: string; version_no: number; review_round: number } | null>(null);
+  const [aiForm, setAiForm] = useState({ source: 'GEMINI', score: '', max_score: '10', result_file_id: '', status: 'FINAL' });
 
   const notify = (msg: string, err = false) => {
     setToast({ msg, err });
-    setTimeout(() => setToast(null), 3500);
+    setTimeout(() => setToast(null), 4000);
   };
 
   async function loadGrades() {
@@ -72,6 +140,7 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
         lastSync: r.last_sync_at || '',
         sheetId: r.catalog_spreadsheet_id || '',
         src: r.last_source || '',
+        err: r.last_sync_error || '',
       });
     } catch (e: any) {
       notify(e.message, true);
@@ -95,6 +164,8 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
     try {
       const r = await apiFetch('/api/v2/teacher/dashboard', { headers: { Authorization: `Bearer ${tok}` } });
       setTchDash(r);
+      if (r.stats?.last_sync_error) setSyncError(r.stats.last_sync_error);
+      else setSyncError('');
     } catch {
       localStorage.removeItem('ap_v2_tch_tok');
       setTchToken('');
@@ -108,14 +179,20 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  function openClassForLogin(cls: ClassDetail) {
+    setSelectedClass(cls);
+    setLoginMode(!cls.has_roster && cls.allow_self_register ? 'temp' : 'official');
+    setStuStep('login');
+  }
+
   function pickGrade(g: GradeItem) {
     setSelectedGrade(g);
+    setManualClassInput(`${g.grade}A`);
     const list = g.class_details?.length
       ? g.class_details
       : g.classes.map((c) => ({ class_id: c, has_roster: false, allow_self_register: true }));
     if (list.length === 1) {
-      setSelectedClass(list[0]);
-      setStuStep('login');
+      openClassForLogin(list[0]);
     } else {
       setStuStep('class');
     }
@@ -148,6 +225,22 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
       localStorage.setItem('ap_v2_stu_tok', r.token);
       setRecoveryAlert(`Mã khôi phục riêng của em: ${r.recovery_code} (lưu lại để xem bài khi đổi máy).`);
       await loadHome(r.token);
+      notify('Đã tạo hồ sơ học sinh thành công!');
+    } catch (e: any) {
+      notify(e.message, true);
+    }
+  }
+
+  async function handleRecover() {
+    try {
+      const r = await apiFetch('/api/v2/student/recover', {
+        method: 'POST',
+        body: JSON.stringify({ recovery_code: recoverCode }),
+      });
+      setStuToken(r.token);
+      localStorage.setItem('ap_v2_stu_tok', r.token);
+      await loadHome(r.token);
+      notify('Đã khôi phục hồ sơ thành công!');
     } catch (e: any) {
       notify(e.message, true);
     }
@@ -168,12 +261,12 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
       rd.onload = (ev) => {
         const img = new Image();
         img.onload = () => {
-          const sc = Math.min(1, 1500 / Math.max(img.width, img.height));
+          const sc = Math.min(1, 1400 / Math.max(img.width, img.height));
           const c = document.createElement('canvas');
           c.width = Math.round(img.width * sc);
           c.height = Math.round(img.height * sc);
           c.getContext('2d')?.drawImage(img, 0, 0, c.width, c.height);
-          setScanPages((prev) => [...prev, { id: Math.random().toString(36).slice(2, 9), dataUrl: c.toDataURL('image/jpeg', 0.8), width: c.width, height: c.height }]);
+          setScanPages((prev) => [...prev, { id: Math.random().toString(36).slice(2, 9), dataUrl: c.toDataURL('image/jpeg', 0.78), width: c.width, height: c.height }]);
         };
         img.src = String(ev.target?.result || '');
       };
@@ -181,10 +274,49 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
     });
   }
 
+  function rotateScan(idx: number) {
+    const p = scanPages[idx];
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.height;
+      c.height = img.width;
+      const ctx = c.getContext('2d');
+      if (!ctx) return;
+      ctx.translate(c.width / 2, c.height / 2);
+      ctx.rotate(Math.PI / 2);
+      ctx.drawImage(img, -img.width / 2, -img.height / 2);
+      setScanPages((prev) => prev.map((it, i) => (i === idx ? { ...it, dataUrl: c.toDataURL('image/jpeg', 0.8), width: c.width, height: c.height } : it)));
+    };
+    img.src = p.dataUrl;
+  }
+
+  function enhanceScan(idx: number) {
+    const p = scanPages[idx];
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = img.width;
+      c.height = img.height;
+      const ctx = c.getContext('2d');
+      if (!ctx) return;
+      ctx.drawImage(img, 0, 0);
+      const id = ctx.getImageData(0, 0, c.width, c.height);
+      const d = id.data;
+      for (let i = 0; i < d.length; i += 4) {
+        for (let k = 0; k < 3; k++) d[i + k] = Math.min(255, Math.max(0, 1.2 * (d[i + k] - 128) + 140));
+      }
+      ctx.putImageData(id, 0, 0);
+      setScanPages((prev) => prev.map((it, i) => (i === idx ? { ...it, dataUrl: c.toDataURL('image/jpeg', 0.8) } : it)));
+    };
+    img.src = p.dataUrl;
+  }
+
   async function handleSubmitPdf() {
     if (!activeBatch || !scanPages.length || uploading) return;
     setUploading(true);
     try {
+      const mergedPdf = buildPdfBase64(scanPages);
       const r = await apiFetch('/api/v2/student/finalize-submission', {
         method: 'POST',
         headers: { Authorization: `Bearer ${stuToken}` },
@@ -192,14 +324,13 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
           batch_id: activeBatch.batch_id,
           client_session_id: `CS_${activeBatch.batch_id}_${scanPages.map((p) => p.id).join('')}`,
           page_count: scanPages.length,
-          merged_pdf_base64: '', // Nếu có trang PDF ghép trên thiết bị sẽ gửi thẳng
+          merged_pdf_base64: mergedPdf,
         }),
       });
       notify(`Đã nộp thành công! Biên nhận: ${r.submission.receipt}`);
       setScanPages([]);
       await loadHome();
     } catch (e: any) {
-      // Fallback upload tuần tự từng trang nếu API yêu cầu tệp
       notify(e.message, true);
     } finally {
       setUploading(false);
@@ -235,12 +366,33 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
     }
   }
 
+  async function handleTeacherLogout() {
+    try { await apiFetch('/api/v2/teacher/logout', { method: 'POST', headers: { Authorization: `Bearer ${tchToken}` } }); } catch { /* ignore */ }
+    localStorage.removeItem('ap_v2_tch_tok');
+    setTchToken('');
+    setTchDash(null);
+  }
+
   async function handleSyncCatalog() {
+    setSyncing(true);
+    setSyncError('');
     try {
       const r = await apiFetch('/api/v2/teacher/sync-catalog', { method: 'POST', headers: { Authorization: `Bearer ${tchToken}` } });
-      notify(`Đã đồng bộ ${r.exams_count} đợt kiểm tra từ CAY_THU_MUC!`);
+      notify(`Đã đồng bộ ${r.exams_count} đợt kiểm tra (${r.source})!`);
       await loadTeacherDash();
       await loadGrades();
+    } catch (e: any) {
+      setSyncError(e.message);
+      notify('Không tải được cây thư mục tự động — xem hướng dẫn bên dưới.', true);
+    } finally {
+      setSyncing(false);
+    }
+  }
+
+  async function handleCheckExamFiles() {
+    try {
+      const r = await apiFetch('/api/v2/teacher/check-exam-files', { method: 'POST', headers: { Authorization: `Bearer ${tchToken}` } });
+      notify(r.ok ? `Đã kiểm tra ${r.checked_folders} thư mục, cập nhật ${r.updated_exams} đề mới.` : (r.detail || 'Chưa cấu hình Drive credentials.'), !r.ok);
     } catch (e: any) {
       notify(e.message, true);
     }
@@ -256,7 +408,27 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
         headers: { Authorization: `Bearer ${tchToken}` },
         body: fd,
       });
+      setSyncError('');
       notify(`Đã nhập danh mục (${r.exams_count} đợt, ẩn ${r.hidden_rows_filtered} thư mục nội bộ).`);
+      await loadTeacherDash();
+      await loadGrades();
+    } catch (e: any) {
+      setSyncError(e.message);
+      notify(e.message, true);
+    }
+  }
+
+  async function handleUploadRosterCsv(file: File | undefined) {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append('file', file);
+    try {
+      const r = await apiFetch('/api/v2/teacher/import-roster-csv', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tchToken}` },
+        body: fd,
+      });
+      notify(`Đã nhập ${r.inserted} học sinh (${r.needs_review} cần kiểm tra SĐT).`);
       await loadTeacherDash();
       await loadGrades();
     } catch (e: any) {
@@ -290,16 +462,60 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
     }
   }
 
+  async function handleSaveAiResult() {
+    if (!aiModal) return;
+    try {
+      await apiFetch('/api/v2/teacher/ai-result', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tchToken}` },
+        body: JSON.stringify({ ...aiModal, ...aiForm, max_score: Number(aiForm.max_score) || 10 }),
+      });
+      setAiModal(null);
+      notify('Đã lưu kết quả & chạy đối chiếu 2 nguồn!');
+      await loadTeacherDash();
+    } catch (e: any) {
+      notify(e.message, true);
+    }
+  }
+
+  async function handlePublishAlert(a: any) {
+    const score = prompt('Nhập điểm chính thức giáo viên duyệt công bố:');
+    if (score === null || !score.trim()) return;
+    try {
+      await apiFetch('/api/v2/teacher/publish-decision', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tchToken}` },
+        body: JSON.stringify({
+          submission_id: a.submission_id,
+          version_no: a.version_no || 1,
+          review_round: a.review_round || 0,
+          score,
+          max_score: 10,
+          chosen_source: 'TEACHER',
+          resolution_note: 'Giáo viên duyệt thủ công',
+        }),
+      });
+      notify('Đã công bố kết quả chính thức!');
+      await loadTeacherDash();
+    } catch (e: any) {
+      notify(e.message, true);
+    }
+  }
+
   const cardStyle: React.CSSProperties = {
     background: '#fff', border: '1px solid #d4e0f0', borderRadius: 16, padding: 16, marginBottom: 14,
     boxShadow: '0 6px 20px rgba(19,86,168,0.08)',
   };
 
+  const displayGrades: GradeItem[] = grades.length > 0
+    ? grades
+    : DEFAULT_GRADES.map((g) => ({ grade: g, label: `Khối ${g}`, classes: [], class_details: [] }));
+
   return (
     <div style={{ minHeight: '100vh', background: '#f3f7fd', color: '#12233d', paddingBottom: 88, fontSize: 16 }}>
       {/* Topbar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, padding: '10px 14px', background: '#fff', borderBottom: '1px solid #d4e0f0', flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 12.5, fontWeight: 700, padding: '4px 10px', borderRadius: 999, background: '#e0f2fe', color: '#0369a1' }}>
+        <span style={{ fontSize: 12.5, fontWeight: 700, padding: '4px 10px', borderRadius: 999, background: catalogMeta.total > 0 ? '#dcfce7' : '#e0f2fe', color: catalogMeta.total > 0 ? '#15803d' : '#0369a1' }}>
           AN PHÚC V2.0 · CAY_THU_MUC ({catalogMeta.total} thư mục)
         </span>
         <div style={{ display: 'flex', gap: 8 }}>
@@ -334,28 +550,34 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
             {stuStep === 'grade' && (
               <div style={cardStyle}>
                 <h2 style={{ margin: '0 0 6px', fontSize: 20 }}>Em đang học khối mấy?</h2>
-                <div style={{ color: '#516582', fontSize: 14, marginBottom: 14 }}>
-                  Danh mục đọc tự động từ Google Sheet <code>CAY_THU_MUC</code>.
+                <div style={{ color: '#516582', fontSize: 14, marginBottom: 12 }}>
+                  Danh sách khối và lớp cập nhật tự động từ <code>CAY_THU_MUC</code>.
                 </div>
-                {grades.length === 0 ? (
-                  <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: 12, borderRadius: 12, fontSize: 14 }}>
-                    Chưa có danh mục thư mục được đồng bộ vào máy chủ Vercel. Thầy vui lòng vào <strong>Khu vực Giáo viên → Làm mới danh mục</strong> (hoặc tải CSV của trang <code>CAY_THU_MUC</code>).
-                  </div>
-                ) : (
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
-                    {grades.map((g) => (
-                      <button
-                        key={g.grade}
-                        type="button"
-                        onClick={() => pickGrade(g)}
-                        style={{ minHeight: 84, borderRadius: 16, border: '2px solid #d4e0f0', background: '#fff', fontWeight: 800, fontSize: 17, cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4 }}
-                      >
-                        <span style={{ fontSize: 26 }}>{GRADE_EMOJI[g.grade] || '📘'}</span>
-                        <span>{g.label}</span>
-                      </button>
-                    ))}
+                {grades.length === 0 && (
+                  <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: 12, borderRadius: 12, fontSize: 14, marginBottom: 12 }}>
+                    Cây thư mục chưa đồng bộ tự động. Em vẫn có thể <strong>chọn khối bên dưới</strong> và nhập tên lớp (ví dụ: <code>6B</code>) để vào cổng học sinh.
                   </div>
                 )}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(135px, 1fr))', gap: 12 }}>
+                  {displayGrades.map((g) => (
+                    <button
+                      key={g.grade}
+                      type="button"
+                      onClick={() => pickGrade(g)}
+                      style={{ minHeight: 84, borderRadius: 16, border: '2px solid #d4e0f0', background: '#fff', fontWeight: 800, fontSize: 17, cursor: 'pointer', display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 4 }}
+                    >
+                      <span style={{ fontSize: 26 }}>{GRADE_EMOJI[g.grade] || '📘'}</span>
+                      <span>{g.label}</span>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => { setSelectedClass({ class_id: '', has_roster: false, allow_self_register: true }); setLoginMode('recover'); setStuStep('login'); }}
+                  style={{ width: '100%', minHeight: 46, marginTop: 14, borderRadius: 12, border: '1px solid #d4e0f0', background: '#f8fafc', fontWeight: 600, cursor: 'pointer' }}
+                >
+                  Khôi phục hồ sơ tạm bằng mã riêng (KP-…)
+                </button>
               </div>
             )}
 
@@ -365,36 +587,74 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                   <h2 style={{ margin: 0, fontSize: 19 }}>Chọn lớp — {selectedGrade.label}</h2>
                   <button type="button" onClick={() => setStuStep('grade')} style={{ minHeight: 40, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: '#fff', cursor: 'pointer' }}>← Chọn lại khối</button>
                 </div>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12 }}>
-                  {(selectedGrade.class_details || []).map((c) => (
-                    <button
-                      key={c.class_id}
-                      type="button"
-                      onClick={() => { setSelectedClass(c); setStuStep('login'); }}
-                      style={{ minHeight: 76, borderRadius: 16, border: '2px solid #d4e0f0', background: '#fff', fontWeight: 800, fontSize: 17, cursor: 'pointer' }}
-                    >
-                      🏫 Lớp {c.class_id}
-                    </button>
-                  ))}
+                {(selectedGrade.class_details || []).length > 0 ? (
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 12, marginBottom: 14 }}>
+                    {selectedGrade.class_details.map((c) => (
+                      <button
+                        key={c.class_id}
+                        type="button"
+                        onClick={() => openClassForLogin(c)}
+                        style={{ minHeight: 76, borderRadius: 16, border: '2px solid #d4e0f0', background: '#fff', fontWeight: 800, fontSize: 17, cursor: 'pointer' }}
+                      >
+                        🏫 Lớp {c.class_id}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: 12, borderRadius: 12, marginBottom: 12, fontSize: 14 }}>
+                    Chưa có danh sách lớp tự động cho {selectedGrade.label}. Em nhập tên lớp của mình bên dưới để tiếp tục.
+                  </div>
+                )}
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <input
+                    value={manualClassInput}
+                    onChange={(e) => setManualClassInput(e.target.value)}
+                    placeholder={`VD: ${selectedGrade.grade}A, ${selectedGrade.grade}B`}
+                    style={{ flex: 1, minWidth: 160, minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', fontSize: 16 }}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const cid = manualClassInput.trim().toUpperCase().replace(/^LỚP\s*/i, '');
+                      if (!cid) return notify('Vui lòng nhập tên lớp.', true);
+                      openClassForLogin({ class_id: cid, has_roster: false, allow_self_register: true });
+                    }}
+                    style={{ minHeight: 48, padding: '0 18px', borderRadius: 12, border: 0, background: '#1356a8', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
+                  >
+                    Tiếp tục
+                  </button>
                 </div>
               </div>
             )}
 
             {stuStep === 'login' && selectedClass && (
               <div style={cardStyle}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                  <h2 style={{ margin: 0, fontSize: 19 }}>Lớp {selectedClass.class_id} – Năm học 2026–2027</h2>
-                  <button type="button" onClick={() => setStuStep('class')} style={{ minHeight: 40, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: '#fff', cursor: 'pointer' }}>Chọn lại lớp</button>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+                  <h2 style={{ margin: 0, fontSize: 19 }}>
+                    {selectedClass.class_id ? `Lớp ${selectedClass.class_id} – Năm học 2026–2027` : 'Khôi phục hồ sơ tạm'}
+                  </h2>
+                  <button type="button" onClick={() => setStuStep(selectedGrade ? 'class' : 'grade')} style={{ minHeight: 40, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: '#fff', cursor: 'pointer' }}>Chọn lại lớp</button>
                 </div>
-                {!selectedClass.has_roster && selectedClass.allow_self_register ? (
-                  <>
-                    <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: 12, borderRadius: 12, marginBottom: 12, fontSize: 14 }}>
-                      Lớp của em chưa có danh sách đăng ký. Em vui lòng nhập đầy đủ họ và tên để tiếp tục.
-                    </div>
-                    <input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Họ và tên đầy đủ" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
-                    <button type="button" onClick={handleTempRegister} style={{ width: '100%', minHeight: 48, borderRadius: 12, border: 0, background: '#0f766e', color: '#fff', fontWeight: 700, fontSize: 16, cursor: 'pointer' }}>Tiếp tục</button>
-                  </>
-                ) : (
+
+                <div style={{ display: 'flex', gap: 8, marginBottom: 14, flexWrap: 'wrap' }}>
+                  {selectedClass.class_id && (
+                    <>
+                      <button type="button" onClick={() => setLoginMode('official')} style={{ minHeight: 40, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: loginMode === 'official' ? '#1356a8' : '#fff', color: loginMode === 'official' ? '#fff' : '#12233d', fontWeight: 700, cursor: 'pointer' }}>
+                        Có danh sách lớp
+                      </button>
+                      {(!selectedClass.has_roster && selectedClass.allow_self_register) && (
+                        <button type="button" onClick={() => setLoginMode('temp')} style={{ minHeight: 40, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: loginMode === 'temp' ? '#0f766e' : '#fff', color: loginMode === 'temp' ? '#fff' : '#12233d', fontWeight: 700, cursor: 'pointer' }}>
+                          Chưa có danh sách
+                        </button>
+                      )}
+                    </>
+                  )}
+                  <button type="button" onClick={() => setLoginMode('recover')} style={{ minHeight: 40, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: loginMode === 'recover' ? '#475569' : '#fff', color: loginMode === 'recover' ? '#fff' : '#12233d', fontWeight: 700, cursor: 'pointer' }}>
+                    Mã khôi phục
+                  </button>
+                </div>
+
+                {loginMode === 'official' && (
                   <>
                     <input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Họ và tên học sinh" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
                     <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="4 số cuối SĐT phụ huynh (giữ số 0 đầu)" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
@@ -403,6 +663,23 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                       Ghi nhớ đăng nhập trên thiết bị cá nhân
                     </label>
                     <button type="button" onClick={handleStudentLogin} style={{ width: '100%', minHeight: 48, borderRadius: 12, border: 0, background: '#1356a8', color: '#fff', fontWeight: 700, fontSize: 16, cursor: 'pointer' }}>Vào lớp</button>
+                  </>
+                )}
+
+                {loginMode === 'temp' && (
+                  <>
+                    <div style={{ background: '#eff6ff', border: '1px solid #bfdbfe', padding: 12, borderRadius: 12, marginBottom: 12, fontSize: 14 }}>
+                      Lớp của em chưa có danh sách đăng ký. Em vui lòng nhập đầy đủ họ và tên để tạo hồ sơ tạm và nhận mã khôi phục riêng.
+                    </div>
+                    <input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Họ và tên đầy đủ" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
+                    <button type="button" onClick={handleTempRegister} style={{ width: '100%', minHeight: 48, borderRadius: 12, border: 0, background: '#0f766e', color: '#fff', fontWeight: 700, fontSize: 16, cursor: 'pointer' }}>Tiếp tục</button>
+                  </>
+                )}
+
+                {loginMode === 'recover' && (
+                  <>
+                    <input value={recoverCode} onChange={(e) => setRecoverCode(e.target.value)} placeholder="Nhập mã khôi phục (VD: KP-ABCD1234)" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
+                    <button type="button" onClick={handleRecover} style={{ width: '100%', minHeight: 48, borderRadius: 12, border: 0, background: '#475569', color: '#fff', fontWeight: 700, fontSize: 16, cursor: 'pointer' }}>Khôi phục hồ sơ</button>
                   </>
                 )}
               </div>
@@ -447,7 +724,7 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                     <div style={cardStyle}>
                       <h3 style={{ margin: '0 0 10px' }}>Tất cả bài kiểm tra</h3>
                       {home.tree.length === 0 ? (
-                        <div style={{ color: '#516582' }}>Chưa có bài kiểm tra.</div>
+                        <div style={{ color: '#516582' }}>Chưa có bài kiểm tra đang mở cho lớp {home.student.class_id}.</div>
                       ) : home.tree.map((grp: any) => (
                         <details key={grp.group_key} open={grp.has_pending} style={{ border: '1px solid #d4e0f0', borderRadius: 12, marginBottom: 10, padding: 10 }}>
                           <summary style={{ fontWeight: 700, cursor: 'pointer', minHeight: 36 }}>📁 {grp.label}</summary>
@@ -488,7 +765,7 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                   <div style={cardStyle}>
                     <h3 style={{ margin: '0 0 10px' }}>📷 Quét và nộp bài</h3>
                     {!activeBatch ? (
-                      home.open_exams.map((e: any) => (
+                      home.open_exams.length === 0 ? <div style={{ color: '#516582' }}>Hiện không có bài kiểm tra nào đang mở.</div> : home.open_exams.map((e: any) => (
                         <button key={e.batch_id} type="button" onClick={() => setActiveBatch(e)} style={{ width: '100%', minHeight: 48, marginBottom: 8, borderRadius: 12, border: '1px solid #d4e0f0', background: '#fff', fontWeight: 700, cursor: 'pointer' }}>{e.title}</button>
                       ))
                     ) : (
@@ -506,16 +783,20 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                         </div>
                         {scanPages.map((p, idx) => (
                           <div key={p.id} style={{ border: '1px solid #d4e0f0', borderRadius: 12, padding: 10, marginBottom: 10 }}>
-                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                               <strong>Trang {idx + 1}</strong>
-                              <button type="button" onClick={() => setScanPages((prev) => prev.filter((_, i) => i !== idx))} style={{ background: '#dc2626', color: '#fff', border: 0, borderRadius: 8, padding: '4px 10px', cursor: 'pointer' }}>Xóa</button>
+                              <div style={{ display: 'flex', gap: 6 }}>
+                                <button type="button" onClick={() => rotateScan(idx)} style={{ background: '#f8fafc', border: '1px solid #d4e0f0', borderRadius: 8, padding: '4px 10px', cursor: 'pointer' }}>Xoay</button>
+                                <button type="button" onClick={() => enhanceScan(idx)} style={{ background: '#f8fafc', border: '1px solid #d4e0f0', borderRadius: 8, padding: '4px 10px', cursor: 'pointer' }}>Làm rõ chữ</button>
+                                <button type="button" onClick={() => setScanPages((prev) => prev.filter((_, i) => i !== idx))} style={{ background: '#dc2626', color: '#fff', border: 0, borderRadius: 8, padding: '4px 10px', cursor: 'pointer' }}>Xóa</button>
+                              </div>
                             </div>
                             <img src={p.dataUrl} alt={`Trang ${idx + 1}`} style={{ maxWidth: '100%', maxHeight: 220, display: 'block', margin: '8px auto', borderRadius: 8 }} />
                           </div>
                         ))}
                         {scanPages.length > 0 && (
                           <button type="button" disabled={uploading} onClick={handleSubmitPdf} style={{ width: '100%', minHeight: 48, borderRadius: 12, border: 0, background: '#0f766e', color: '#fff', fontWeight: 700, fontSize: 16, cursor: 'pointer' }}>
-                            {uploading ? 'Đang nộp bài...' : `✅ Xác nhận nộp bài (${scanPages.length} trang)`}
+                            {uploading ? 'Đang ghép PDF & nộp bài...' : `✅ Xác nhận nộp bài (${scanPages.length} trang)`}
                           </button>
                         )}
                       </>
@@ -540,7 +821,6 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                   </div>
                 )}
 
-                {/* Fixed bottom nav */}
                 <nav style={{ position: 'fixed', left: 0, right: 0, bottom: 0, background: '#fff', borderTop: '1px solid #d4e0f0', display: 'grid', gridTemplateColumns: 'repeat(4,1fr)', zIndex: 30 }}>
                   {([
                     ['home', '🏠', 'Trang chủ'],
@@ -576,13 +856,33 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                     <div style={{ fontSize: 13.5, color: '#516582' }}>Đồng bộ gần nhất: {tchDash.stats.last_sync_at || 'Chưa đồng bộ'} ({tchDash.stats.last_sync_source})</div>
                   </div>
                   <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-                    <button type="button" onClick={handleSyncCatalog} style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: 0, background: '#1356a8', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>Làm mới danh mục</button>
+                    <button type="button" disabled={syncing} onClick={handleSyncCatalog} style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: 0, background: '#1356a8', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+                      {syncing ? 'Đang đồng bộ...' : 'Làm mới danh mục'}
+                    </button>
+                    <button type="button" onClick={handleCheckExamFiles} style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: 0, background: '#0f766e', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+                      Kiểm tra đề mới
+                    </button>
                     <label style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: '#fff', display: 'flex', alignItems: 'center', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>
                       Tải CSV CAY_THU_MUC
                       <input type="file" accept=".csv" hidden onChange={(e) => { handleUploadCatalogCsv(e.target.files?.[0]); e.target.value = ''; }} />
                     </label>
+                    <label style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: '#fff', display: 'flex', alignItems: 'center', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>
+                      Nhập HS (CSV)
+                      <input type="file" accept=".csv" hidden onChange={(e) => { handleUploadRosterCsv(e.target.files?.[0]); e.target.value = ''; }} />
+                    </label>
+                    <button type="button" onClick={handleTeacherLogout} style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: 0, background: '#dc2626', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
+                      Đăng xuất
+                    </button>
                   </div>
                 </div>
+
+                {syncError && (
+                  <div style={{ marginBottom: 12, padding: 12, borderRadius: 12, background: '#fff7ed', border: '1px solid #fdba74', color: '#9a3412', fontSize: 13.5, lineHeight: 1.5 }}>
+                    <strong>Chi tiết chưa tải được cây thư mục tự động:</strong>
+                    <div style={{ marginTop: 4 }}>{syncError}</div>
+                  </div>
+                )}
+
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(120px, 1fr))', gap: 10 }}>
                   {[
                     ['Lớp', tchDash.stats.total_classes],
@@ -632,10 +932,37 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
               </div>
 
               <div style={cardStyle}>
+                <h3 style={{ margin: '0 0 10px' }}>Bài nộp &amp; Đối chiếu Gemini / Dot</h3>
+                <div style={{ overflowX: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 14 }}>
+                    <thead><tr style={{ background: '#eef4fc' }}><th style={{ padding: 8, textAlign: 'left' }}>Học sinh</th><th style={{ padding: 8 }}>Lớp</th><th style={{ padding: 8 }}>Đợt</th><th style={{ padding: 8 }}>Gemini</th><th style={{ padding: 8 }}>Dot</th><th style={{ padding: 8 }}>Trạng thái</th><th style={{ padding: 8 }}></th></tr></thead>
+                    <tbody>
+                      {(tchDash.submissions || []).map((s: any) => (
+                        <tr key={s.submission_id} style={{ borderBottom: '1px solid #d4e0f0' }}>
+                          <td style={{ padding: 8 }}>{s.student_name}</td>
+                          <td style={{ padding: 8, textAlign: 'center' }}>{s.class_id}</td>
+                          <td style={{ padding: 8, textAlign: 'center' }}>{s.batch_id}</td>
+                          <td style={{ padding: 8, textAlign: 'center' }}>{s.gemini ? s.gemini.score_raw : '—'}</td>
+                          <td style={{ padding: 8, textAlign: 'center' }}>{s.dot ? s.dot.score_raw : '—'}</td>
+                          <td style={{ padding: 8, textAlign: 'center' }}>{s.status_label}</td>
+                          <td style={{ padding: 8, textAlign: 'center' }}>
+                            <button type="button" onClick={() => setAiModal({ submission_id: s.submission_id, batch_id: s.batch_id, version_no: s.version_no, review_round: s.review_round })} style={{ minHeight: 34, padding: '4px 10px', borderRadius: 8, border: '1px solid #d4e0f0', background: '#fff', cursor: 'pointer' }}>Nhập điểm</button>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div style={cardStyle}>
                 <h3 style={{ margin: '0 0 10px' }}>Cần giáo viên xử lý ({(tchDash.alerts || []).length})</h3>
                 {(tchDash.alerts || []).length === 0 ? <div style={{ color: '#516582' }}>Không có cảnh báo.</div> : tchDash.alerts.map((a: any) => (
-                  <div key={a.alert_id} style={{ padding: 10, borderRadius: 10, background: '#ffedd5', marginBottom: 8, fontSize: 14 }}>
-                    <strong>{a.reason}</strong> — {a.source_refs}
+                  <div key={a.alert_id} style={{ padding: 10, borderRadius: 10, background: '#ffedd5', marginBottom: 8, fontSize: 14, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                    <div><strong>{a.reason}</strong> — {a.source_refs}</div>
+                    {a.submission_id && (
+                      <button type="button" onClick={() => handlePublishAlert(a)} style={{ minHeight: 36, padding: '4px 12px', borderRadius: 8, border: 0, background: '#1356a8', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>Duyệt &amp; Công bố</button>
+                    )}
                   </div>
                 ))}
               </div>
@@ -643,6 +970,25 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
           )
         )}
       </div>
+
+      {/* Modal nhập điểm AI / Thủ công */}
+      {aiModal && (
+        <div style={{ position: 'fixed', inset: 0, background: 'rgba(15,23,42,.55)', display: 'grid', placeItems: 'center', padding: 14, zIndex: 60 }}>
+          <div style={{ background: '#fff', borderRadius: 16, padding: 16, width: '100%', maxWidth: 440 }}>
+            <h3 style={{ margin: '0 0 10px' }}>Nhập kết quả ({aiModal.submission_id})</h3>
+            <select value={aiForm.source} onChange={(e) => setAiForm({ ...aiForm, source: e.target.value })} style={{ width: '100%', minHeight: 44, padding: 8, borderRadius: 10, border: '1px solid #d4e0f0', marginBottom: 8 }}>
+              <option value="GEMINI">GEMINI</option>
+              <option value="DOT">DOT</option>
+            </select>
+            <input placeholder="Điểm (VD: 8,5 hoặc 8.5)" value={aiForm.score} onChange={(e) => setAiForm({ ...aiForm, score: e.target.value })} style={{ width: '100%', minHeight: 44, padding: 10, borderRadius: 10, border: '1px solid #d4e0f0', marginBottom: 8 }} />
+            <input placeholder="ID tệp bài đã chấm (tùy chọn)" value={aiForm.result_file_id} onChange={(e) => setAiForm({ ...aiForm, result_file_id: e.target.value })} style={{ width: '100%', minHeight: 44, padding: 10, borderRadius: 10, border: '1px solid #d4e0f0', marginBottom: 10 }} />
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button type="button" onClick={handleSaveAiResult} style={{ flex: 1, minHeight: 46, borderRadius: 10, border: 0, background: '#1356a8', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>Lưu &amp; Đối chiếu</button>
+              <button type="button" onClick={() => setAiModal(null)} style={{ minHeight: 46, padding: '0 14px', borderRadius: 10, border: '1px solid #d4e0f0', background: '#fff', cursor: 'pointer' }}>Hủy</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Modal Yêu cầu chấm lại */}
       {reviewTarget && (

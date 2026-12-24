@@ -602,6 +602,9 @@ def build_catalog_analysis(records: list[dict[str, str]], confirmed_folder_map: 
     }
 
 
+DEFAULT_GAS_BACKEND_URL = "https://script.google.com/macros/s/AKfycbxEnhgOoF2IKOE3mrMca9qNj3PkiELg5iI9xUDCk7tMvRhcBAnotkd4gGZQ-hIBtyyx/exec"
+
+
 def fetch_catalog_from_google_sheets(
     settings: Any,
     spreadsheet_id: str = CATALOG_SPREADSHEET_ID,
@@ -609,46 +612,122 @@ def fetch_catalog_from_google_sheets(
     start_row: int = CATALOG_DATA_START_ROW,
 ) -> tuple[list[dict[str, str]], str]:
     """
-    Đọc trực tiếp Google Sheet CAY_THU_MUC (B..L từ dòng 6) bằng:
-    1) Service Account (env GOOGLE_SERVICE_ACCOUNT_JSON hoặc file)
-    2) OAuth Token file (nếu có)
-    Trả về (records, source_mode). Không bao giờ trả dữ liệu giả mạo thay thế lỗi.
+    Đọc trực tiếp Google Sheet CAY_THU_MUC (B..L từ dòng 6) theo 3 nguồn thật (0 đồng, không giả lập):
+    1) Google Sheets API v4 (Service Account JSON / file / OAuth token)
+    2) Google Apps Script JSON Bridge (GAS_BACKEND_URL?api=1&action=catalog_rows)
+    3) Google Sheets CSV Export (gviz/tq?tqx=out:csv hoặc /export?format=csv) nếu bảng tính cho phép xem bằng liên kết
     """
     import os
-    from google.oauth2 import service_account
-    from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
+    import urllib.parse
+    import requests
 
-    scopes = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
-    creds = None
-    source_mode = ""
+    errors: list[str] = []
 
+    # 1) Google Sheets API v4
     sa_json_env = os.getenv("GOOGLE_SERVICE_ACCOUNT_JSON", "").strip()
-    if sa_json_env:
-        info = json.loads(sa_json_env)
-        creds = service_account.Credentials.from_service_account_info(info, scopes=scopes)
-        source_mode = "google_sheets_sa_env"
-    elif getattr(settings, "google_service_account_file", None) and settings.google_service_account_file.exists():
-        creds = service_account.Credentials.from_service_account_file(
-            str(settings.google_service_account_file), scopes=scopes
-        )
-        source_mode = "google_sheets_sa_file"
-    elif getattr(settings, "google_oauth_token_file", None) and settings.google_oauth_token_file.exists():
-        creds = Credentials.from_authorized_user_file(
-            str(settings.google_oauth_token_file), scopes=scopes
-        )
-        source_mode = "google_sheets_oauth"
+    has_sa_file = getattr(settings, "google_service_account_file", None) and settings.google_service_account_file.exists()
+    has_oauth_file = getattr(settings, "google_oauth_token_file", None) and settings.google_oauth_token_file.exists()
+    if sa_json_env or has_sa_file or has_oauth_file:
+        try:
+            from google.oauth2 import service_account
+            from google.oauth2.credentials import Credentials
+            from googleapiclient.discovery import build
 
-    if creds is None:
-        raise RuntimeError(
-            "Chưa có thông tin xác thực Google Sheets (GOOGLE_SERVICE_ACCOUNT_JSON hoặc tệp khóa trong ./secrets/)."
-        )
+            scopes = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
+            if sa_json_env:
+                creds = service_account.Credentials.from_service_account_info(json.loads(sa_json_env), scopes=scopes)
+                source_mode = "google_sheets_sa_env"
+            elif has_sa_file:
+                creds = service_account.Credentials.from_service_account_file(str(settings.google_service_account_file), scopes=scopes)
+                source_mode = "google_sheets_sa_file"
+            else:
+                creds = Credentials.from_authorized_user_file(str(settings.google_oauth_token_file), scopes=scopes)
+                source_mode = "google_sheets_oauth"
 
-    service = build("sheets", "v4", credentials=creds, cache_discovery=False)
-    rng = f"'{tab_name}'!B{start_row}:L"
-    resp = service.spreadsheets().values().get(spreadsheetId=spreadsheet_id, range=rng).execute()
-    values = resp.get("values", [])
-    return parse_sheet_rows_to_records(values), source_mode
+            service = build("sheets", "v4", credentials=creds, cache_discovery=False)
+            rng = f"'{tab_name}'!B{start_row}:L"
+            resp = service.spreadsheets().values().get(spreadsheetId=spreadsheet_id, range=rng).execute()
+            values = resp.get("values", [])
+            records = parse_sheet_rows_to_records(values)
+            if records:
+                return records, source_mode
+            errors.append(f"Sheets API đọc thành công nhưng tab {tab_name} chưa có dòng hợp lệ.")
+        except Exception as exc:
+            errors.append(f"Sheets API lỗi: {exc}")
+    else:
+        errors.append("Chưa đặt biến môi trường GOOGLE_SERVICE_ACCOUNT_JSON trên Vercel")
+
+    # 2) Google Apps Script JSON Bridge (0 đồng, chạy dưới quyền tài khoản chủ sở hữu Sheet)
+    gas_url = os.getenv("GAS_BACKEND_URL", DEFAULT_GAS_BACKEND_URL).strip()
+    if gas_url:
+        try:
+            r = requests.get(
+                gas_url,
+                params={"api": "1", "action": "catalog_rows"},
+                timeout=12,
+                allow_redirects=True,
+            )
+            ctype = (r.headers.get("content-type") or "").lower()
+            if r.status_code == 200 and "json" in ctype:
+                data = r.json()
+                if data.get("ok") and isinstance(data.get("records"), list) and data["records"]:
+                    normalized: list[dict[str, str]] = []
+                    for i, rec in enumerate(data["records"]):
+                        fid = str(rec.get("folder_id") or "").strip()
+                        if not fid:
+                            continue
+                        cls_id = normalize_class_name(str(rec.get("class_id") or ""), str(rec.get("grade") or ""))
+                        fname = str(rec.get("folder_name") or "").strip()
+                        normalized.append({
+                            "row_no": str(CATALOG_DATA_START_ROW + i),
+                            "grade": extract_grade(str(rec.get("grade") or ""), cls_id, fname),
+                            "class_id": cls_id,
+                            "class_raw": str(rec.get("class_id") or ""),
+                            "folder_name": fname,
+                            "drive_url": str(rec.get("drive_url") or f"https://drive.google.com/drive/folders/{fid}"),
+                            "school_year_raw": str(rec.get("school_year") or ""),
+                            "school_year": display_school_year(str(rec.get("school_year") or "")),
+                            "level": str(rec.get("level") or ""),
+                            "phan_loai": str(rec.get("phan_loai") or ""),
+                            "path": str(rec.get("path") or ""),
+                            "folder_id": fid,
+                            "parent_id": str(rec.get("parent_id") or ""),
+                            "status": str(rec.get("status") or "ACTIVE"),
+                        })
+                    if normalized:
+                        return normalized, "gas_json_bridge"
+                errors.append(f"GAS Bridge chưa trả dữ liệu: {data.get('error') or 'cần chạy setupAnPhucSystem() & cấp quyền'}")
+            else:
+                errors.append(f"GAS Bridge trả HTTP {r.status_code} ({ctype or 'không phải JSON'}) — cần cấp quyền / deploy lại Apps Script")
+        except Exception as exc:
+            errors.append(f"GAS Bridge lỗi: {exc}")
+
+    # 3) Google Sheets CSV Export (nếu bảng tính bật quyền xem qua liên kết)
+    tab_enc = urllib.parse.quote(tab_name)
+    csv_urls = [
+        f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/gviz/tq?tqx=out:csv&sheet={tab_enc}",
+        f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export?format=csv",
+    ]
+    for url in csv_urls:
+        try:
+            r = requests.get(url, timeout=12, allow_redirects=True)
+            text = r.text or ""
+            is_html = "<html" in text[:400].lower() or "accounts.google.com" in str(r.url).lower()
+            if r.status_code == 200 and not is_html and text.strip():
+                recs = parse_catalog_csv(text)
+                if recs:
+                    return recs, "google_sheets_csv_export"
+                errors.append("Tải được CSV nhưng không thấy cột FOLDER_ID hợp lệ")
+            elif is_html or r.status_code in (401, 403):
+                errors.append("Google Sheet đang ở chế độ riêng tư (cần quyền đọc)")
+                break
+        except Exception as exc:
+            errors.append(f"CSV export lỗi: {exc}")
+
+    raise RuntimeError(
+        " | ".join(errors)
+        + ". Cách mở nhanh (0 đồng): (1) Tải CSV trang CAY_THU_MUC và bấm 'Tải CSV CAY_THU_MUC' ngay trên trang GV, HOẶC (2) Mở Google Apps Script chạy setupAnPhucSystem() 1 lần để GAS Bridge đọc trực tiếp bảng tính riêng tư."
+    )
 
 
 class CatalogMemoryCache:
