@@ -8,6 +8,8 @@ frontend/dist/
 secrets/
 backend/data/*.sqlite3
 backend/data/*.sqlite3-*
+backend/data/*.csv
+backend/data/*.xlsx
 storage_pilot/
 uploads/
 .vercel/

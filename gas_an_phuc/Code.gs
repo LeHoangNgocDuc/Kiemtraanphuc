@@ -18,6 +18,8 @@ const TZ = 'Asia/Ho_Chi_Minh';
 const ROOT_FOLDER_ID = '1c0BHPgULiCm5R3AHcIv3K0KPxAqxHJ6Q';
 const CATALOG_SPREADSHEET_ID = '1e3fprvbkFUK1Iht4KMbngfkfGQExRdUtaM04ClOgCKk';
 const CATALOG_TAB = 'CAY_THU_MUC';
+const ROSTER_SPREADSHEET_ID = '1k5__Km-LjS7pV3laItIe34IgAEFozP8A3u07zhb4RW4';
+const ROSTER_TAB = 'Students';
 const CATALOG_HEADER_ROW = 5;
 const CATALOG_DATA_START_ROW = 6;
 const CATALOG_CACHE_KEY = 'AP_V2_CATALOG_CACHE';
@@ -280,12 +282,18 @@ function setupAnPhucSystem(optionalRootFolderId, optionalTeacherPassword) {
   }
   if (!props.getProperty('PREFERRED_RESULT_SOURCE')) props.setProperty('PREFERRED_RESULT_SOURCE', 'GEMINI');
 
-  // Đồng bộ lần đầu từ Google Sheet danh mục đã có (CAY_THU_MUC)
+  // Đồng bộ lần đầu từ Google Sheet danh mục đã có (CAY_THU_MUC) & danh sách học sinh (AnPhuc_CenterDB_V5!Students)
   let catalogSync = null;
   try {
     catalogSync = syncCatalogFromSourceSheetInternal_(true);
   } catch (err) {
     catalogSync = { ok: false, error: String(err) };
+  }
+  let rosterSync = null;
+  try {
+    rosterSync = syncRosterFromCenterDbInternal_();
+  } catch (err) {
+    rosterSync = { ok: false, error: String(err) };
   }
 
   return {
@@ -295,9 +303,11 @@ function setupAnPhucSystem(optionalRootFolderId, optionalTeacherPassword) {
     spreadsheet_url: ss.getUrl(),
     root_folder_id: rootFolderId,
     catalog_spreadsheet_id: CATALOG_SPREADSHEET_ID,
+    roster_spreadsheet_id: ROSTER_SPREADSHEET_ID,
     gemini_sheet_id: props.getProperty('GEMINI_SHEET_ID'),
     dot_sheet_id: props.getProperty('DOT_SHEET_ID'),
     catalog_sync: catalogSync,
+    roster_sync: rosterSync,
   };
 }
 
@@ -1428,12 +1438,49 @@ function apiTeacherGetDashboard(token) {
   };
 }
 
+function syncRosterFromCenterDbInternal_() {
+  const ss = SpreadsheetApp.openById(ROSTER_SPREADSHEET_ID);
+  const sh = ss.getSheetByName(ROSTER_TAB);
+  if (!sh) return { ok: false, error: 'Không tìm thấy trang ' + ROSTER_TAB };
+  const lastRow = sh.getLastRow();
+  const lastCol = sh.getLastColumn();
+  if (lastRow < 2) return { ok: true, inserted: 0, skipped_duplicate: 0, needs_review: 0 };
+  const vals = sh.getRange(1, 1, lastRow, lastCol).getDisplayValues();
+  const hdr = vals[0].map((h) => normKey_(h));
+  const iName = hdr.indexOf('name');
+  const iGrade = hdr.indexOf('grade');
+  const iClass = hdr.indexOf('class');
+  const iPhone = hdr.indexOf('parent_phone');
+  const iNote = hdr.indexOf('note');
+  if (iName === -1 || iGrade === -1 || iClass === -1) {
+    return { ok: false, error: 'Cấu trúc cột Students không khớp.' };
+  }
+  let inserted = 0, skippedDup = 0, needsReview = 0;
+  for (let r = 1; r < vals.length; r++) {
+    const row = vals[r];
+    const name = String(row[iName] || '').trim();
+    const g = String(row[iGrade] || '').trim();
+    const c = String(row[iClass] || '').trim();
+    if (!name || (!g && !c)) continue;
+    const cls = (g + c).toUpperCase().replace(/\s+/g, '');
+    const phone = iPhone !== -1 ? row[iPhone] : '';
+    const note = iNote !== -1 ? row[iNote] : '';
+    const res = upsertStudentRecord_(cls, name, phone, note);
+    if (res === 'inserted') inserted++;
+    else if (res === 'inserted_review') { inserted++; needsReview++; }
+    else if (res === 'duplicate') skippedDup++;
+  }
+  return { ok: true, inserted: inserted, skipped_duplicate: skippedDup, needs_review: needsReview };
+}
+
 function apiTeacherSyncCatalog(token) {
   verifySession_(token, 'TEACHER');
   const res = syncCatalogFromSourceSheetInternal_(true);
+  let roster = null;
+  try { roster = syncRosterFromCenterDbInternal_(); } catch (err) { roster = { ok: false, error: String(err) }; }
   const ai = ingestAiResultsInternal_();
   const rec = reconcileAllInternal_();
-  return { ok: true, catalog: res, ai: ai, reconcile: rec };
+  return { ok: true, catalog: res, roster: roster, ai: ai, reconcile: rec };
 }
 
 function apiTeacherCheckExamFiles(token, classId) {
