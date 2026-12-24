@@ -124,6 +124,6 @@ def load_settings() -> Settings:
         ai_daily_token_budget=int(os.getenv("AI_DAILY_TOKEN_BUDGET", "150000")),
         ai_max_tokens_per_submission=int(os.getenv("AI_MAX_TOKENS_PER_SUBMISSION", "8000")),
         pilot_teacher_username=os.getenv("PILOT_TEACHER_USERNAME", "gv_anphuc_pilot").strip(),
-        pilot_teacher_password=os.getenv("PILOT_TEACHER_PASSWORD", "AnPhuc@Pilot2026"),
+        pilot_teacher_password=os.getenv("PILOT_TEACHER_PASSWORD", "Anhphuc01@"),
         pilot_teacher_name=os.getenv("PILOT_TEACHER_NAME", "Thầy Giáo An Phúc (Pilot)").strip(),
     )

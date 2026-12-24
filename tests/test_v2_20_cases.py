@@ -236,3 +236,21 @@ def test_all_20_cases_and_5_step_smoke(v2_client):
     assert imp_x.status_code == 200
     assert imp_x.json()["inserted"] == 1 and imp_x.json()["skipped_duplicate"] == 1
     assert "Đỗ Gia Bảo" in client.get("/api/v2/student/suggest-names?class_id=6B&q=gia bao").json()["names"]
+
+    # Smart Excel import (không có tab Tat_ca, có cột STT và SĐT kiểu float 901234567.0)
+    wb2 = openpyxl.Workbook()
+    ws2 = wb2.active
+    ws2.append(["STT", "Lớp", "Họ và tên", "SĐT phụ huynh", "Ghi chú"])
+    ws2.append([1, "7A", "Hoàng Tuấn Kiệt", 901234567.0, "Float phone"])
+    buf2 = io.BytesIO()
+    wb2.save(buf2)
+    imp_x2 = client.post(
+        "/api/v2/teacher/import-roster",
+        files={"file": ("lop7a.xlsx", buf2.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=th,
+    )
+    assert imp_x2.status_code == 200 and imp_x2.json()["inserted"] == 1 and imp_x2.json()["needs_review"] == 0
+    assert client.post("/api/v2/student/login", json={"class_id": "7A", "full_name": "Hoàng Tuấn Kiệt", "pin": "4567"}).status_code == 200
+
+    # Stateless signed token format check
+    assert th["Authorization"].startswith("Bearer v2.")

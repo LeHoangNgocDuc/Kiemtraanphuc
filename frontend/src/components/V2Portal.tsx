@@ -130,6 +130,8 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
   const [aiForm, setAiForm] = useState({ source: 'GEMINI', score: '', max_score: '10', result_file_id: '', status: 'FINAL' });
   const [newStu, setNewStu] = useState({ class_id: '', display_name: '', phone_or_pin: '', note: '' });
   const [stuClassFilter, setStuClassFilter] = useState('');
+  const [rosterMsg, setRosterMsg] = useState<{ text: string; err?: boolean } | null>(null);
+  const [customSyncUrl, setCustomSyncUrl] = useState('');
 
   const notify = (msg: string, err = false) => {
     setToast({ msg, err });
@@ -449,6 +451,7 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
 
   async function handleUploadRosterCsv(file: File | undefined) {
     if (!file) return;
+    setRosterMsg({ text: `Đang đọc tệp ${file.name}...` });
     const fd = new FormData();
     fd.append('file', file);
     try {
@@ -457,11 +460,39 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
         headers: { Authorization: `Bearer ${tchToken}` },
         body: fd,
       });
-      notify(`Đã nạp thêm ${r.inserted} học sinh (bỏ qua ${r.skipped_duplicate || 0} trùng, ${r.needs_review} cần kiểm tra SĐT).`);
+      const msg = `Đã nạp thêm ${r.inserted} học sinh (bỏ qua ${r.skipped_duplicate || 0} trùng, ${r.needs_review} cần kiểm tra SĐT/PIN).`;
+      setRosterMsg({ text: msg });
+      notify(msg);
       await loadTeacherDash();
       await loadGrades();
     } catch (e: any) {
+      setRosterMsg({ text: `Lỗi nạp tệp: ${e.message}`, err: true });
       notify(e.message, true);
+    }
+  }
+
+  async function handleSaveCustomSyncUrl() {
+    const val = customSyncUrl.trim();
+    if (!val) return notify('Vui lòng dán đường dẫn GAS /exec hoặc liên kết CSV.', true);
+    setSyncing(true);
+    setSyncError('');
+    const body = val.includes('script.google.com')
+      ? { gas_backend_url: val }
+      : { catalog_csv_url: val };
+    try {
+      const r = await apiFetch('/api/v2/teacher/sync-config', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tchToken}` },
+        body: JSON.stringify(body),
+      });
+      notify(`Đã đồng bộ ${r.exams_count} đợt kiểm tra (${r.source})!`);
+      await loadTeacherDash();
+      await loadGrades();
+    } catch (e: any) {
+      setSyncError(e.message);
+      notify(e.message, true);
+    } finally {
+      setSyncing(false);
     }
   }
 
@@ -475,11 +506,13 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
         headers: { Authorization: `Bearer ${tchToken}` },
         body: JSON.stringify(newStu),
       });
+      setRosterMsg({ text: r.message || 'Đã thêm học sinh!' });
       notify(r.message || 'Đã thêm học sinh!');
       setNewStu({ ...newStu, display_name: '', phone_or_pin: '', note: '' });
       await loadTeacherDash();
       await loadGrades();
     } catch (e: any) {
+      setRosterMsg({ text: `Không thêm được: ${e.message}`, err: true });
       notify(e.message, true);
     }
   }
@@ -963,6 +996,21 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                   <div style={{ marginBottom: 12, padding: 12, borderRadius: 12, background: '#fff7ed', border: '1px solid #fdba74', color: '#9a3412', fontSize: 13.5, lineHeight: 1.5 }}>
                     <strong>Chi tiết chưa tải được cây thư mục tự động:</strong>
                     <div style={{ marginTop: 4 }}>{syncError}</div>
+                    <div style={{ marginTop: 8, paddingTop: 8, borderTop: '1px dashed #fdba74' }}>
+                      <strong>2 cách bật đồng bộ tự động (0 đồng, ~10 giây):</strong>
+                      <ol style={{ margin: '4px 0 8px', paddingLeft: 18 }}>
+                        <li>
+                          Mở <a href="https://docs.google.com/spreadsheets/d/1e3fprvbkFUK1Iht4KMbngfkfGQExRdUtaM04ClOgCKk/edit" target="_blank" rel="noreferrer" style={{ color: '#0f4c9a', fontWeight: 700 }}>Google Sheet CAY_THU_MUC</a> (chỉ chứa tên &amp; ID thư mục, không chứa SĐT/học sinh) → <strong>Chia sẻ</strong> → <em>Bất kỳ ai có đường liên kết: Người xem</em> → quay lại bấm <strong>Làm mới danh mục</strong>.
+                        </li>
+                        <li>
+                          Hoặc mở <a href="https://script.google.com/u/0/home/projects/1n27H8YF6RB8ZUy2dIc2e59R-f4KCV-6sRZCIUM5jjjowVwLCGg63GXld/edit" target="_blank" rel="noreferrer" style={{ color: '#0f4c9a', fontWeight: 700 }}>Apps Script Editor</a> → chọn hàm <code>setupAnPhucSystem</code> → bấm <strong>Run → Allow</strong>.
+                        </li>
+                      </ol>
+                      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                        <input value={customSyncUrl} onChange={(e) => setCustomSyncUrl(e.target.value)} placeholder="Hoặc dán link GAS /exec hoặc link CSV tại đây..." style={{ flex: 1, minWidth: 220, minHeight: 38, padding: '6px 10px', borderRadius: 8, border: '1px solid #fdba74', background: '#fff' }} />
+                        <button type="button" disabled={syncing} onClick={handleSaveCustomSyncUrl} style={{ minHeight: 38, padding: '6px 12px', borderRadius: 8, border: 0, background: '#c2410c', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>Lưu &amp; Đồng bộ</button>
+                      </div>
+                    </div>
                   </div>
                 )}
 
@@ -1016,6 +1064,11 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
 
               <div style={cardStyle}>
                 <h3 style={{ margin: '0 0 10px' }}>Danh sách học sinh &amp; Nạp thêm</h3>
+                {rosterMsg && (
+                  <div style={{ marginBottom: 10, padding: '8px 12px', borderRadius: 10, background: rosterMsg.err ? '#fef2f2' : '#f0fdf4', border: `1px solid ${rosterMsg.err ? '#fca5a5' : '#86efac'}`, color: rosterMsg.err ? '#991b1b' : '#166534', fontSize: 13.5, fontWeight: 600 }}>
+                    {rosterMsg.text}
+                  </div>
+                )}
                 <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, marginBottom: 12 }}>
                   <input value={newStu.class_id} onChange={(e) => setNewStu({ ...newStu, class_id: e.target.value })} placeholder="Lớp (VD: 6B)" style={{ minHeight: 42, padding: '8px 10px', borderRadius: 10, border: '1px solid #d4e0f0' }} />
                   <input value={newStu.display_name} onChange={(e) => setNewStu({ ...newStu, display_name: e.target.value })} placeholder="Họ và tên có dấu" style={{ minHeight: 42, padding: '8px 10px', borderRadius: 10, border: '1px solid #d4e0f0' }} />

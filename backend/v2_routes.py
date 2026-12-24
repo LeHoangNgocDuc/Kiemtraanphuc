@@ -803,6 +803,11 @@ class V2AddStudentPayload(BaseModel):
     note: str = ""
 
 
+class V2SyncConfigPayload(BaseModel):
+    gas_backend_url: str = ""
+    catalog_csv_url: str = ""
+
+
 def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api/v2", tags=["An Phuc V2.0"])
     cache = CatalogMemoryCache(ttl_sec=60.0)
@@ -816,6 +821,30 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
         _set_config(conn, "catalog_tab", _get_config(conn, "catalog_tab", CATALOG_TAB))
         conn.commit()
 
+    def _sign_token(self_payload: dict[str, Any]) -> str:
+        raw_b = json.dumps(self_payload, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        b64 = base64.urlsafe_b64encode(raw_b).decode("ascii").rstrip("=")
+        import hmac
+        sig = hmac.new(pepper.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
+        return f"v2.{b64}.{sig}"
+
+    def _verify_signed_token(token: str) -> dict[str, Any] | None:
+        if not token or not token.startswith("v2."):
+            return None
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        _, b64, sig = parts
+        import hmac
+        expected = hmac.new(pepper.encode("utf-8"), b64.encode("ascii"), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, expected):
+            return None
+        try:
+            padded = b64 + "=" * ((4 - len(b64) % 4) % 4)
+            return json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+        except Exception:
+            return None
+
     def _create_session(
         conn: sqlite3.Connection,
         role: str,
@@ -827,9 +856,20 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
         device_id: str = "",
         days: int = 7,
     ) -> str:
-        raw_tok = generate_session_token()
-        tok_hash = sha256_text(raw_tok)
         expires = (now_vn() + timedelta(days=days)).isoformat(timespec="seconds")
+        tok_payload = {
+            "role": role,
+            "owner_id": owner_id,
+            "class_id": class_id,
+            "grade": grade,
+            "display_name": display_name,
+            "profile_type": profile_type,
+            "device_id": device_id,
+            "expires_at": expires,
+            "jti": secrets.token_hex(8),
+        }
+        raw_tok = _sign_token(tok_payload)
+        tok_hash = sha256_text(raw_tok)
         conn.execute(
             """
             INSERT INTO v2_sessions(
@@ -850,6 +890,21 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             raw = request.cookies.get(cookie_name) or ""
         if not raw:
             raise HTTPException(status_code=401, detail="AUTH_REQUIRED: Vui lòng đăng nhập lại.")
+
+        signed = _verify_signed_token(raw)
+        if signed is not None:
+            if signed.get("expires_at", "") < now_vn_iso():
+                raise HTTPException(status_code=401, detail="AUTH_EXPIRED: Phiên đăng nhập đã hết hạn.")
+            if signed.get("role") != role:
+                raise HTTPException(status_code=403, detail="FORBIDDEN: Không có quyền truy cập.")
+            # Kiểm tra nếu phiên đã bị thu hồi chủ động trong DB hiện tại
+            tok_hash = sha256_text(raw)
+            with db.connect() as conn:
+                row = conn.execute("SELECT revoked FROM v2_sessions WHERE token_hash=?", (tok_hash,)).fetchone()
+            if row and int(row["revoked"]) == 1:
+                raise HTTPException(status_code=401, detail="AUTH_REVOKED: Phiên đăng nhập đã bị thu hồi.")
+            return signed
+
         tok_hash = sha256_text(raw)
         with db.connect() as conn:
             row = conn.execute("SELECT * FROM v2_sessions WHERE token_hash=?", (tok_hash,)).fetchone()
@@ -1725,8 +1780,13 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
     @router.post("/teacher/sync-catalog")
     def teacher_sync_catalog(request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:
         _require_session(request, "TEACHER", authorization)
+        with db.connect() as conn:
+            gas_ov = _get_config(conn, "gas_backend_url", "")
+            csv_ov = _get_config(conn, "catalog_csv_url", "")
         try:
-            records, src = fetch_catalog_from_google_sheets(settings)
+            records, src = fetch_catalog_from_google_sheets(
+                settings, gas_url_override=gas_ov, csv_url_override=csv_ov
+            )
         except Exception as exc:
             err_msg = str(exc)
             with db.connect() as conn:
@@ -1743,6 +1803,22 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             conn.commit()
         cache.clear()
         return {"ok": True, **res}
+
+    @router.post("/teacher/sync-config")
+    def teacher_sync_config(
+        payload: V2SyncConfigPayload,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_session(request, "TEACHER", authorization)
+        with db.connect() as conn:
+            if payload.gas_backend_url is not None:
+                _set_config(conn, "gas_backend_url", payload.gas_backend_url.strip())
+            if payload.catalog_csv_url is not None:
+                _set_config(conn, "catalog_csv_url", payload.catalog_csv_url.strip())
+            conn.commit()
+        cache.clear()
+        return teacher_sync_catalog(request, authorization)
 
     @router.post("/teacher/import-catalog-csv")
     async def teacher_import_catalog_csv(
@@ -2093,6 +2169,54 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
         cache.clear()
         return {"ok": True, "status": res, "message": "Đã thêm học sinh vào danh sách lớp." if res == "inserted" else "Đã thêm học sinh (cần kiểm tra lại SĐT/PIN)."}
 
+    def _cell_str(x: Any) -> str:
+        if x is None:
+            return ""
+        if isinstance(x, float) and x.is_integer():
+            return str(int(x))
+        return str(x).strip()
+
+    def _extract_roster_rows(raw_grid: list[list[Any]], prefer_tat_ca: bool = False) -> list[tuple[str, str, str, str]]:
+        """Tự động dò cột Lớp / Họ tên / SĐT (hoặc PIN) / Ghi chú cho mọi tệp Excel/CSV."""
+        if not raw_grid:
+            return []
+        if prefer_tat_ca:
+            out = []
+            for r in raw_grid[3:]:
+                vals = [_cell_str(r[i]) if i < len(r) else "" for i in range(1, 5)]
+                if any(vals):
+                    out.append((vals[0], vals[1], vals[2], vals[3]))
+            return out
+
+        header_idx = 0
+        col_cls, col_name, col_phone, col_note = 0, 1, 2, 3
+        found_hdr = False
+        for idx, r in enumerate(raw_grid[:10]):
+            keys = [norm_key(_cell_str(c)) for c in r]
+            c_idx = next((i for i, k in enumerate(keys) if k in ("lop", "class", "class_id", "ten lop")), -1)
+            n_idx = next((i for i, k in enumerate(keys) if any(w in k for w in ("ho ten", "ho va ten", "display_name", "ten hs", "hoc sinh"))), -1)
+            p_idx = next((i for i, k in enumerate(keys) if any(w in k for w in ("dien thoai", "sdt", "phone", "pin", "phu huynh"))), -1)
+            if c_idx != -1 and n_idx != -1:
+                header_idx = idx + 1
+                col_cls, col_name = c_idx, n_idx
+                col_phone = p_idx if p_idx != -1 else (max(c_idx, n_idx) + 1)
+                note_idx = next((i for i, k in enumerate(keys) if any(w in k for w in ("ghi chu", "note"))), -1)
+                col_note = note_idx if note_idx != -1 else (col_phone + 1)
+                found_hdr = True
+                break
+
+        if not found_hdr:
+            header_idx = 1
+        out = []
+        for r in raw_grid[header_idx:]:
+            c = _cell_str(r[col_cls]) if col_cls < len(r) else ""
+            n = _cell_str(r[col_name]) if col_name < len(r) else ""
+            p = _cell_str(r[col_phone]) if col_phone < len(r) else ""
+            nt = _cell_str(r[col_note]) if col_note < len(r) else ""
+            if c or n:
+                out.append((c, n, p, nt))
+        return out
+
     @router.post("/teacher/import-roster-csv")
     @router.post("/teacher/import-roster")
     async def teacher_import_roster_csv(
@@ -2108,32 +2232,22 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
         if fname.endswith((".xlsx", ".xlsm")):
             import openpyxl
             wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
-            if "Tat_ca" in wb.sheetnames:
-                ws = wb["Tat_ca"]
-                for r in ws.iter_rows(min_row=4, min_col=2, max_col=5, values_only=True):
-                    vals = [str(x).strip() if x is not None else "" for x in r]
-                    if any(vals):
-                        parsed_rows.append((vals[0], vals[1], vals[2], vals[3]))
+            tat_ca_name = next((s for s in wb.sheetnames if norm_key(s).replace("_", " ").strip() == "tat ca"), None)
+            if tat_ca_name:
+                ws = wb[tat_ca_name]
+                grid = [list(r) for r in ws.iter_rows(min_row=1, max_col=8, values_only=True)]
+                parsed_rows = _extract_roster_rows(grid, prefer_tat_ca=True)
             else:
                 ws = wb.active
-                for r in ws.iter_rows(min_row=2, min_col=1, max_col=4, values_only=True):
-                    vals = [str(x).strip() if x is not None else "" for x in r]
-                    if any(vals):
-                        parsed_rows.append((vals[0], vals[1], vals[2], vals[3]))
+                grid = [list(r) for r in ws.iter_rows(min_row=1, max_col=10, values_only=True)]
+                parsed_rows = _extract_roster_rows(grid, prefer_tat_ca=False)
             wb.close()
         else:
             text = raw_bytes.decode("utf-8", errors="replace").lstrip("\ufeff")
-            rows = list(csv.reader(io.StringIO(text)))
-            if len(rows) < 2:
+            grid = list(csv.reader(io.StringIO(text)))
+            if len(grid) < 2:
                 raise HTTPException(status_code=400, detail="Tệp danh sách chưa có dữ liệu.")
-            for r in rows[1:]:
-                if len(r) >= 2:
-                    parsed_rows.append((
-                        r[0].strip(),
-                        r[1].strip(),
-                        r[2].strip() if len(r) > 2 else "",
-                        r[3].strip() if len(r) > 3 else "",
-                    ))
+            parsed_rows = _extract_roster_rows(grid, prefer_tat_ca=False)
 
         if not parsed_rows:
             raise HTTPException(status_code=400, detail="Không tìm thấy dòng học sinh hợp lệ trong tệp.")

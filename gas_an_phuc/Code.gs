@@ -276,7 +276,7 @@ function setupAnPhucSystem(optionalRootFolderId, optionalTeacherPassword) {
   if (optionalTeacherPassword || !props.getProperty('TEACHER_PASS_HASH')) {
     const salt = Utilities.getUuid();
     props.setProperty('TEACHER_PASS_SALT', salt);
-    props.setProperty('TEACHER_PASS_HASH', hashSecret_(optionalTeacherPassword || 'AnPhuc@GV2026', salt));
+    props.setProperty('TEACHER_PASS_HASH', hashSecret_(optionalTeacherPassword || 'Anhphuc01@', salt));
   }
   if (!props.getProperty('PREFERRED_RESULT_SOURCE')) props.setProperty('PREFERRED_RESULT_SOURCE', 'GEMINI');
 
@@ -1051,9 +1051,24 @@ function apiRecoverTempProfile(recoveryCode) {
   return { ok: false, error: 'Mã khôi phục không hợp lệ.' };
 }
 
+function resetTeacherPassword(newPass) {
+  const props = PropertiesService.getScriptProperties();
+  const pw = String(newPass || 'Anhphuc01@');
+  const salt = Utilities.getUuid();
+  props.setProperty('TEACHER_PASS_SALT', salt);
+  props.setProperty('TEACHER_PASS_HASH', hashSecret_(pw, salt));
+  return { ok: true, message: 'Đã đổi mật khẩu giáo viên.' };
+}
+
 function apiTeacherLogin(password) {
   const props = PropertiesService.getScriptProperties();
-  if (hashSecret_(String(password || ''), props.getProperty('TEACHER_PASS_SALT') || '') !== props.getProperty('TEACHER_PASS_HASH')) {
+  const pw = String(password || '');
+  const savedHash = props.getProperty('TEACHER_PASS_HASH');
+  const savedSalt = props.getProperty('TEACHER_PASS_SALT') || '';
+  if (!savedHash) {
+    if (pw !== 'Anhphuc01@') return { ok: false, error: 'Mật khẩu giáo viên không chính xác.' };
+    resetTeacherPassword(pw);
+  } else if (hashSecret_(pw, savedSalt) !== savedHash) {
     return { ok: false, error: 'Mật khẩu giáo viên không chính xác.' };
   }
   const token = createSession_('TEACHER', 'TEACHER_ADMIN', '', '', 'Giáo viên quản trị', 'TEACHER', '', SESSION_TTL_HOURS_TEACHER);

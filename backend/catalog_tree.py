@@ -610,12 +610,14 @@ def fetch_catalog_from_google_sheets(
     spreadsheet_id: str = CATALOG_SPREADSHEET_ID,
     tab_name: str = CATALOG_TAB,
     start_row: int = CATALOG_DATA_START_ROW,
+    gas_url_override: str = "",
+    csv_url_override: str = "",
 ) -> tuple[list[dict[str, str]], str]:
     """
     Đọc trực tiếp Google Sheet CAY_THU_MUC (B..L từ dòng 6) theo 3 nguồn thật (0 đồng, không giả lập):
     1) Google Sheets API v4 (Service Account JSON / file / OAuth token)
-    2) Google Apps Script JSON Bridge (GAS_BACKEND_URL?api=1&action=catalog_rows)
-    3) Google Sheets CSV Export (gviz/tq?tqx=out:csv hoặc /export?format=csv) nếu bảng tính cho phép xem bằng liên kết
+    2) Google Apps Script JSON Bridge (gas_url_override hoặc GAS_BACKEND_URL)
+    3) Google Sheets CSV Export (csv_url_override hoặc gviz/tq?tqx=out:csv) nếu bảng tính cho phép xem bằng liên kết
     """
     import os
     import urllib.parse
@@ -655,10 +657,10 @@ def fetch_catalog_from_google_sheets(
         except Exception as exc:
             errors.append(f"Sheets API lỗi: {exc}")
     else:
-        errors.append("Chưa đặt biến môi trường GOOGLE_SERVICE_ACCOUNT_JSON trên Vercel")
+        errors.append("Chưa đặt GOOGLE_SERVICE_ACCOUNT_JSON trên Vercel")
 
     # 2) Google Apps Script JSON Bridge (0 đồng, chạy dưới quyền tài khoản chủ sở hữu Sheet)
-    gas_url = os.getenv("GAS_BACKEND_URL", DEFAULT_GAS_BACKEND_URL).strip()
+    gas_url = (gas_url_override or os.getenv("GAS_BACKEND_URL", DEFAULT_GAS_BACKEND_URL)).strip()
     if gas_url:
         try:
             r = requests.get(
@@ -702,12 +704,15 @@ def fetch_catalog_from_google_sheets(
         except Exception as exc:
             errors.append(f"GAS Bridge lỗi: {exc}")
 
-    # 3) Google Sheets CSV Export (nếu bảng tính bật quyền xem qua liên kết)
+    # 3) Google Sheets CSV Export (nếu bảng tính bật quyền xem qua liên kết hoặc thầy dán link CSV)
     tab_enc = urllib.parse.quote(tab_name)
-    csv_urls = [
+    csv_urls = []
+    if csv_url_override.strip():
+        csv_urls.append(csv_url_override.strip())
+    csv_urls.extend([
         f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/gviz/tq?tqx=out:csv&sheet={tab_enc}",
         f"https://docs.google.com/spreadsheets/d/{spreadsheet_id}/export?format=csv",
-    ]
+    ])
     for url in csv_urls:
         try:
             r = requests.get(url, timeout=12, allow_redirects=True)
@@ -726,7 +731,7 @@ def fetch_catalog_from_google_sheets(
 
     raise RuntimeError(
         " | ".join(errors)
-        + ". Cách mở nhanh (0 đồng): (1) Tải CSV trang CAY_THU_MUC và bấm 'Tải CSV CAY_THU_MUC' ngay trên trang GV, HOẶC (2) Mở Google Apps Script chạy setupAnPhucSystem() 1 lần để GAS Bridge đọc trực tiếp bảng tính riêng tư."
+        + ". 2 cách mở tự động (0 đồng, ~10 giây): (1) Chia sẻ riêng bảng danh mục CAY_THU_MUC (chỉ có tên & ID thư mục, không chứa SĐT/học sinh) ở chế độ 'Bất kỳ ai có đường liên kết → Người xem' rồi bấm 'Làm mới danh mục', HOẶC (2) Mở Google Apps Script dưới đúng tài khoản sở hữu, bấm Run hàm setupAnPhucSystem() 1 lần và chọn Allow."
     )
 
 
