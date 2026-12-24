@@ -3310,6 +3310,10 @@ def create_app(custom_settings: Settings | None = None) -> FastAPI:
             content_disposition_type="inline",
         )
 
+    # Gắn API V2.0 (Đọc CAY_THU_MUC, cây thư mục tự động, đăng nhập theo khối/lớp, đối chiếu AI, chấm lại)
+    from .v2_routes import create_v2_router
+    app.include_router(create_v2_router(db, settings))
+
     # Phục vụ giao diện React đã build (nếu có thư mục frontend/dist)
     dist_dir = PROJECT_ROOT / "frontend" / "dist"
     if dist_dir.exists():

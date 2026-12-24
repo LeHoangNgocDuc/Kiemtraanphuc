@@ -1,92 +1,117 @@
 /**
  * ============================================================================
- * AN PHÚC · WEB NỘP BÀI & TRẢ BÀI (GOOGLE APPS SCRIPT + SHEETS + DRIVE)
- * Phụ lục triển khai ngày 20/12/2026
+ * AN PHÚC EDUCATION · WEBSITE NỘP BÀI KIỂM TRA TOÁN — PHIÊN BẢN V2.0 (GAS)
  * ----------------------------------------------------------------------------
- * - Không phát sinh chi phí máy chủ, tên miền, CSDL hay API chấm mới.
- * - Giữ nguyên bản gốc Vercel/FastAPI/SQLite để đối chiếu, không ghi đè.
- * - Tách riêng vùng AI đọc/ghi khỏi bảng quản trị & tệp danh sách điện thoại.
- * - Mọi hàm máy chủ đều kiểm tra phiên (_SESSIONS), quyền, lớp, đợt, owner_id.
+ * - Đọc trực tiếp Google Sheet danh mục đã có (KHÔNG tạo bản trùng lặp):
+ *   CATALOG_SPREADSHEET_ID = 1e3fprvbkFUK1Iht4KMbngfkfGQExRdUtaM04ClOgCKk
+ *   CATALOG_TAB            = CAY_THU_MUC
+ *   HEADER_ROW = 5, DATA_START_ROW = 6, Cột B..L
+ * - Thư mục gốc Google Drive đã có:
+ *   ROOT_FOLDER_ID = 1c0BHPgULiCm5R3AHcIv3K0KPxAqxHJ6Q
+ * - Cache danh mục dùng chung 60 giây (CacheService), không quét full Drive khi HS mở web.
+ * - Giữ nguyên lịch chấm Gemini (17:30) và Dot (18:00), không gọi API trả phí.
  * ============================================================================
  */
 
-const APP_VERSION = '2026.12.20-gas-v1';
+const APP_VERSION = '2026.12.25-v2.0-gas';
 const TZ = 'Asia/Ho_Chi_Minh';
+const ROOT_FOLDER_ID = '1c0BHPgULiCm5R3AHcIv3K0KPxAqxHJ6Q';
+const CATALOG_SPREADSHEET_ID = '1e3fprvbkFUK1Iht4KMbngfkfGQExRdUtaM04ClOgCKk';
+const CATALOG_TAB = 'CAY_THU_MUC';
+const CATALOG_HEADER_ROW = 5;
+const CATALOG_DATA_START_ROW = 6;
+const CATALOG_CACHE_KEY = 'AP_V2_CATALOG_CACHE';
+const CATALOG_CACHE_TTL_SEC = 60;
+
 const MAX_LOGIN_ATTEMPTS = 5;
 const LOCKOUT_MINUTES = 15;
-const SESSION_TTL_HOURS_STUDENT = 24 * 7;
+const SESSION_TTL_HOURS_STUDENT = 24 * 30;
 const SESSION_TTL_HOURS_TEACHER = 12;
-const DRIVE_SYNC_CACHE_KEY = 'AP_DRIVE_SYNC_LAST_TS';
-const DRIVE_SYNC_MIN_INTERVAL_MS = 4 * 60 * 1000; // 4 phút chống cả lớp cùng quét
-const STORAGE_QUOTA_WARN_MB = 12000; // Cảnh báo trước khi chạm 15 GB miễn phí
+
+const HIDDEN_FOLDER_EXACT = {
+  '01_de_va_dap_an': true,
+  '02_bai_lam_goc': true,
+  '03_bai_da_cham': true,
+  '03_bai_da_cham_topo': true,
+  '03_bai_da_cham_ca_lop': true,
+  '04_bang_diem_excel': true,
+  '05_can_xem_lai': true,
+};
+const HIDDEN_KEYWORDS = [
+  '01_de_va_dap_an', '02_bai_lam_goc', '03_bai_da_cham', '04_bang_diem_excel', '05_can_xem_lai',
+  'dap an', 'huong dan cham', 'loi giai', 'noi bo', 'bang diem', 'can xem lai', 'bai lam goc', 'bai da cham', 'xu ly noi bo',
+];
+const OPERATIONAL_KEYWORDS = [
+  'topo', 'cham', 'ai_', '_ai', 'gemini', 'dot_', 'ket_qua', 'ket qua', 'bai_lam', 'bai lam',
+  'bang_diem', 'bang diem', 'excel', 'dap_an', 'dap an', 'xem_lai', 'xem lai', 'ocr', 'draft', 'nhap', 'temp', 'tam',
+];
+const TERM_LABELS = { GKI: 'Giữa kỳ I', CKI: 'Cuối kỳ I', GKII: 'Giữa kỳ II', CKII: 'Cuối kỳ II' };
+const TERM_ORDER = { GKI: 1, CKI: 2, GKII: 3, CKII: 4, TX: 5, KHAC: 9 };
 
 const SHEET_NAMES = {
   HOC_SINH: 'HOC_SINH',
+  LOP_HOC: 'LOP_HOC',
   DOT_THI: 'DOT_THI',
   BAI_NOP: 'BAI_NOP',
   KQ_NGUON: 'KQ_NGUON',
   CONG_BO: 'CONG_BO',
   CHAM_LAI: 'CHAM_LAI',
   CAN_XU_LY: 'CAN_XU_LY',
-  // Các trang nội bộ chỉ máy chủ & giáo viên quản trị (tuyệt đối không chia sẻ cho AI/HS)
+  NHAT_KY: 'NHAT_KY',
+  CAU_HINH: 'CAU_HINH',
+  // Trang nội bộ ẩn
   _AUTH: '_AUTH',
   _SESSIONS: '_SESSIONS',
   _UPLOAD_TEMP: '_UPLOAD_TEMP',
   _SYNC_STATE: '_SYNC_STATE',
-  _AUDIT: '_AUDIT',
 };
 
 const SHEET_HEADERS = {
-  HOC_SINH: ['owner_id', 'class_id', 'display_name', 'normalized_name', 'profile_type', 'status'],
+  HOC_SINH: ['owner_id', 'class_id', 'grade', 'display_name', 'normalized_name', 'profile_type', 'status', 'linked_to_owner_id', 'created_at'],
+  LOP_HOC: ['class_id', 'grade', 'school_year', 'has_roster', 'allow_self_register', 'updated_at'],
   DOT_THI: [
-    'batch_id', 'year', 'class_id', 'category', 'term', 'round_no',
-    'exam_code', 'exam_revision', 'exam_file_id', 'input_folder_id', 'state',
-    'title', 'allow_temp_profile', 'require_teacher_publish', 'exam_type',
-    'max_score', 'class_access_code', 'is_paper_exam'
+    'batch_id', 'folder_id', 'wrapper_folder_id', 'parent_id', 'grade', 'class_id',
+    'school_year', 'category', 'term', 'round_no', 'exam_code', 'raw_folder_name',
+    'display_title', 'drive_url', 'path', 'exam_file_id', 'exam_file_name', 'exam_file_revision',
+    'has_combined_answer', 'exam_release_confirmed', 'input_folder_id', 'state',
+    'open_at', 'due_at', 'allow_resubmit', 'allow_download', 'require_teacher_publish',
+    'max_score', 'is_ambiguous', 'moved_warning_pending', 'updated_at',
   ],
   BAI_NOP: [
-    'submission_id', 'owner_id', 'batch_id', 'version_no', 'input_file_id',
-    'page_count', 'submitted_at', 'receipt', 'state', 'client_session_id',
-    'file_size_bytes', 'review_round', 'notes'
+    'submission_id', 'owner_id', 'batch_id', 'class_id', 'version_no', 'review_round',
+    'input_file_id', 'file_name', 'page_count', 'file_size_bytes', 'receipt',
+    'client_session_id', 'state', 'submitted_at',
   ],
   KQ_NGUON: [
-    'submission_id', 'batch_id', 'version_no', 'review_round', 'source',
-    'score', 'max_score', 'file_id', 'file_revision', 'state', 'needs_review',
-    'imported_at', 'raw_ref'
+    'submission_id', 'student_id', 'batch_id', 'version_no', 'review_round',
+    'source', 'score', 'max_score', 'result_file_id', 'graded_at',
+    'status', 'needs_review', 'raw_ref', 'imported_at',
   ],
   CONG_BO: [
-    'publication_id', 'submission_id', 'version_no', 'review_round', 'score',
-    'max_score', 'chosen_file_id', 'chosen_source', 'published_at', 'state',
-    'published_by', 'alt_file_id', 'alt_source'
+    'publication_id', 'submission_id', 'owner_id', 'batch_id', 'version_no', 'review_round',
+    'score', 'max_score', 'chosen_file_id', 'chosen_source', 'alt_file_id', 'alt_source',
+    'teacher_comment', 'published_at', 'published_by', 'state', 'is_latest',
   ],
   CHAM_LAI: [
-    'request_id', 'publication_id', 'submission_id', 'batch_id', 'owner_id',
-    'review_round', 'question', 'page', 'reason', 'status', 'teacher_reply',
-    'created_at', 'updated_at'
+    'request_id', 'publication_id', 'submission_id', 'batch_id', 'owner_id', 'review_round',
+    'question', 'page', 'content', 'reason', 'old_score', 'new_score',
+    'status', 'teacher_reply', 'created_at', 'updated_at',
   ],
   CAN_XU_LY: [
-    'alert_id', 'submission_id', 'batch_id', 'version_no', 'review_round',
-    'reason', 'source_refs', 'status', 'resolution_note', 'updated_at'
+    'alert_id', 'alert_type', 'target_id', 'batch_id', 'submission_id', 'version_no', 'review_round',
+    'reason', 'source_refs', 'payload_json', 'status', 'resolution_note', 'updated_at',
   ],
-  _AUTH: [
-    'owner_id', 'pin_hash', 'pin_salt', 'must_change_pin', 'failed_attempts',
-    'locked_until', 'recovery_code_hash', 'recovery_code_salt', 'note_masked', 'updated_at'
-  ],
-  _SESSIONS: [
-    'token_hash', 'role', 'owner_id', 'class_id', 'display_name', 'profile_type',
-    'created_at', 'expires_at', 'revoked', 'user_agent'
-  ],
-  _UPLOAD_TEMP: [
-    'client_session_id', 'owner_id', 'batch_id', 'page_index', 'temp_file_id',
-    'mime_type', 'size_bytes', 'status', 'created_at'
-  ],
+  NHAT_KY: ['ts', 'actor_role', 'actor_id', 'action', 'target_id', 'detail'],
+  CAU_HINH: ['key', 'value', 'updated_at'],
+  _AUTH: ['owner_id', 'pin_hash', 'pin_salt', 'must_change_pin', 'failed_attempts', 'locked_until', 'recovery_code_hash', 'recovery_code_salt', 'trusted_devices_json', 'note_masked', 'updated_at'],
+  _SESSIONS: ['token_hash', 'role', 'owner_id', 'class_id', 'grade', 'display_name', 'profile_type', 'device_id', 'created_at', 'expires_at', 'revoked'],
+  _UPLOAD_TEMP: ['client_session_id', 'owner_id', 'batch_id', 'page_index', 'temp_file_id', 'mime_type', 'size_bytes', 'status', 'created_at'],
   _SYNC_STATE: ['key', 'value', 'updated_at'],
-  _AUDIT: ['ts', 'actor_role', 'actor_id', 'action', 'target_id', 'detail'],
 };
 
 const BRIDGE_SHEET_HEADERS = {
-  QUEUE: ['submission_id', 'batch_id', 'version_no', 'review_round', 'input_file_id', 'page_count', 'submitted_at', 'status'],
-  OUTPUT: ['submission_id', 'batch_id', 'version_no', 'review_round', 'score', 'max_score', 'result_file_id', 'state', 'needs_review'],
+  QUEUE: ['submission_id', 'student_id', 'batch_id', 'version_no', 'review_round', 'input_file_id', 'page_count', 'submitted_at', 'status'],
+  OUTPUT: ['submission_id', 'student_id', 'batch_id', 'version_no', 'review_round', 'source', 'score', 'max_score', 'result_file_id', 'graded_at', 'status', 'needs_review'],
 };
 
 // ============================================================================
@@ -99,216 +124,142 @@ function doGet(e) {
   tpl.INITIAL_BATCH = String(params.dot || '').replace(/[^A-Za-z0-9_\-]/g, '');
   tpl.INITIAL_AREA = params.khu === 'giao-vien' ? 'teacher' : 'student';
   tpl.APP_VERSION = APP_VERSION;
-
   return tpl
     .evaluate()
-    .setTitle('An Phúc · Nộp bài & Trả bài')
+    .setTitle('An Phúc Education · Cổng Nộp Bài Kiểm Tra V2.0')
     .setXFrameOptionsMode(HtmlService.XFrameOptionsMode.DEFAULT)
     .addMetaTag('viewport', 'width=device-width, initial-scale=1, maximum-scale=5');
 }
 
 // ============================================================================
-// 2. KHỞI TẠO HỆ THỐNG (CHẠY 1 LẦN TRONG EDITOR BỞI GIÁO VIÊN)
+// 2. KHỞI TẠO HỆ THỐNG V2.0 (CHẠY 1 LẦN TRONG EDITOR)
 // ============================================================================
 
-/**
- * Khởi tạo bảng tính quản trị riêng, 7 trang chuẩn + trang bảo mật ẩn,
- * cấu trúc thư mục Drive riêng tư và 2 bảng trung gian cho Gemini & Dot.
- * Lưu ID vào ScriptProperties. Không bật "Xuất bản lên web".
- */
 function setupAnPhucSystem(optionalRootFolderId, optionalTeacherPassword) {
   const props = PropertiesService.getScriptProperties();
-
   if (!props.getProperty('SERVER_PEPPER')) {
     props.setProperty('SERVER_PEPPER', Utilities.getUuid() + Utilities.getUuid());
   }
+  props.setProperty('CATALOG_SPREADSHEET_ID', CATALOG_SPREADSHEET_ID);
+  props.setProperty('CATALOG_TAB', CATALOG_TAB);
 
-  // 1) Bảng tính quản trị riêng của giáo viên
   let ssId = props.getProperty('SPREADSHEET_ID');
-  let ss;
-  if (ssId) {
-    ss = SpreadsheetApp.openById(ssId);
-  } else {
-    ss = SpreadsheetApp.create('AN_PHUC_QUAN_TRI_RIENG_TU');
-    ssId = ss.getId();
-    props.setProperty('SPREADSHEET_ID', ssId);
-  }
+  let ss = ssId ? SpreadsheetApp.openById(ssId) : SpreadsheetApp.create('AN_PHUC_QUAN_TRI_RIENG_TU_V2');
+  ssId = ss.getId();
+  props.setProperty('SPREADSHEET_ID', ssId);
 
   Object.keys(SHEET_HEADERS).forEach((name) => {
     let sh = ss.getSheetByName(name);
     if (!sh) sh = ss.insertSheet(name);
     const headers = SHEET_HEADERS[name];
     if (sh.getLastRow() === 0) {
-      sh.getRange(1, 1, 1, headers.length).setValues([headers]);
-      sh.getRange(1, 1, 1, headers.length).setFontWeight('bold').setBackground('#e8eef7');
+      sh.getRange(1, 1, 1, headers.length).setValues([headers]).setFontWeight('bold').setBackground('#e8eef7');
       sh.setFrozenRows(1);
     }
-    // Khóa định dạng văn bản thuần để không chạy công thức hay mất số 0 đầu
     sh.getRange(1, 1, Math.max(sh.getMaxRows(), 2), headers.length).setNumberFormat('@');
-    if (name.startsWith('_')) {
-      sh.hideSheet();
-    }
+    if (name.startsWith('_')) sh.hideSheet();
   });
 
-  // Xóa Sheet1 mặc định nếu còn trống
-  const defaultSheet = ss.getSheetByName('Sheet1') || ss.getSheetByName('Trang tính1');
-  if (defaultSheet && ss.getSheets().length > 1 && defaultSheet.getLastRow() === 0) {
-    ss.deleteSheet(defaultSheet);
-  }
+  const def = ss.getSheetByName('Sheet1') || ss.getSheetByName('Trang tính1');
+  if (def && ss.getSheets().length > 1 && def.getLastRow() === 0) ss.deleteSheet(def);
 
-  // 2) Thư mục gốc Drive riêng tư
-  let rootFolderId = optionalRootFolderId || props.getProperty('ROOT_FOLDER_ID');
-  let rootFolder;
-  if (rootFolderId) {
-    rootFolder = DriveApp.getFolderById(rootFolderId);
-  } else {
-    rootFolder = DriveApp.createFolder('AN_PHUC_KHO_RIENG_TU_GAS');
-    rootFolderId = rootFolder.getId();
-  }
+  const rootFolderId = optionalRootFolderId || props.getProperty('ROOT_FOLDER_ID') || ROOT_FOLDER_ID;
   props.setProperty('ROOT_FOLDER_ID', rootFolderId);
+  const rootFolder = DriveApp.getFolderById(rootFolderId);
 
-  const subFolders = {
-    EXAMS_FOLDER_ID: '01_De_Thi_Goc',
-    TEMP_UPLOAD_FOLDER_ID: '02_Tam_Upload_Ngoai_AI',
-    AI_INPUT_FOLDER_ID: '03_Dau_Vao_AI_Hoan_Chinh',
-    GEMINI_OUT_FOLDER_ID: '04_Dau_Ra_Gemini',
-    DOT_OUT_FOLDER_ID: '05_Dau_Ra_Dot',
-    PERSONAL_ARCHIVE_FOLDER_ID: '06_Ban_Luu_Ca_Nhan',
-    ADMIN_PRIVATE_FOLDER_ID: '99_Quan_Tri_Rieng_Khong_Chia_AI',
+  const subs = {
+    TEMP_UPLOAD_FOLDER_ID: '_V2_Tam_Upload_Ngoai_AI',
+    AI_INPUT_FOLDER_ID: '_V2_Dau_Vao_AI_Hoan_Chinh',
+    GEMINI_OUT_FOLDER_ID: '_V2_Dau_Ra_Gemini',
+    DOT_OUT_FOLDER_ID: '_V2_Dau_Ra_Dot',
   };
-
-  Object.keys(subFolders).forEach((key) => {
-    const existingId = props.getProperty(key);
-    let f;
-    if (existingId) {
-      try {
-        f = DriveApp.getFolderById(existingId);
-      } catch (_) {
-        f = null;
-      }
-    }
+  Object.keys(subs).forEach((k) => {
+    let f = null;
+    const oldId = props.getProperty(k);
+    if (oldId) { try { f = DriveApp.getFolderById(oldId); } catch (_) { f = null; } }
     if (!f) {
-      f = getOrCreateChildFolder_(rootFolder, subFolders[key]);
-      props.setProperty(key, f.getId());
+      f = getOrCreateChildFolder_(rootFolder, subs[k]);
+      props.setProperty(k, f.getId());
     }
   });
 
-  // 3) Hai tệp Google Sheets trung gian riêng cho Gemini và Dot
-  ensureBridgeSheet_(props, 'GEMINI_SHEET_ID', 'AN_PHUC_TRUNG_GIAN_GEMINI');
-  ensureBridgeSheet_(props, 'DOT_SHEET_ID', 'AN_PHUC_TRUNG_GIAN_DOT');
+  ensureBridgeSheet_(props, 'GEMINI_SHEET_ID', 'AN_PHUC_V2_TRUNG_GIAN_GEMINI');
+  ensureBridgeSheet_(props, 'DOT_SHEET_ID', 'AN_PHUC_V2_TRUNG_GIAN_DOT');
 
-  // 4) Mật khẩu giáo viên mặc định (bắt buộc đổi khi triển khai thật)
   if (optionalTeacherPassword || !props.getProperty('TEACHER_PASS_HASH')) {
-    const initPass = optionalTeacherPassword || 'AnPhuc@GV2026';
     const salt = Utilities.getUuid();
     props.setProperty('TEACHER_PASS_SALT', salt);
-    props.setProperty('TEACHER_PASS_HASH', hashSecret_(initPass, salt));
+    props.setProperty('TEACHER_PASS_HASH', hashSecret_(optionalTeacherPassword || 'AnPhuc@GV2026', salt));
   }
+  if (!props.getProperty('PREFERRED_RESULT_SOURCE')) props.setProperty('PREFERRED_RESULT_SOURCE', 'GEMINI');
 
-  if (!props.getProperty('PREFERRED_RESULT_SOURCE')) {
-    props.setProperty('PREFERRED_RESULT_SOURCE', 'GEMINI');
-  }
-  if (!props.getProperty('AUTO_PUBLISH_PRACTICE')) {
-    props.setProperty('AUTO_PUBLISH_PRACTICE', 'true');
-  }
-
-  // 5) Lưu pageToken ban đầu cho Drive.Changes.list
+  // Đồng bộ lần đầu từ Google Sheet danh mục đã có (CAY_THU_MUC)
+  let catalogSync = null;
   try {
-    const startToken = Drive.Changes.getStartPageToken().startPageToken;
-    props.setProperty('DRIVE_CHANGES_TOKEN', String(startToken));
+    catalogSync = syncCatalogFromSourceSheetInternal_(true);
   } catch (err) {
-    // Drive Advanced Service chưa bật thì vẫn không làm hỏng khởi tạo
-    logAudit_('SYSTEM', 'setup', 'DRIVE_CHANGES_TOKEN_WARN', '', String(err));
+    catalogSync = { ok: false, error: String(err) };
   }
 
   return {
     ok: true,
+    version: APP_VERSION,
     spreadsheet_id: ssId,
     spreadsheet_url: ss.getUrl(),
     root_folder_id: rootFolderId,
+    catalog_spreadsheet_id: CATALOG_SPREADSHEET_ID,
     gemini_sheet_id: props.getProperty('GEMINI_SHEET_ID'),
     dot_sheet_id: props.getProperty('DOT_SHEET_ID'),
-    gemini_out_folder_id: props.getProperty('GEMINI_OUT_FOLDER_ID'),
-    dot_out_folder_id: props.getProperty('DOT_OUT_FOLDER_ID'),
-    ai_input_folder_id: props.getProperty('AI_INPUT_FOLDER_ID'),
-    message: 'Đã khởi tạo hoàn tất bảng quản trị riêng, thư mục Drive và 2 bảng trung gian AI.',
+    catalog_sync: catalogSync,
   };
 }
 
 function ensureBridgeSheet_(props, propKey, title) {
   let id = props.getProperty(propKey);
-  let ss;
-  if (id) {
-    try {
-      ss = SpreadsheetApp.openById(id);
-    } catch (_) {
-      ss = null;
-    }
-  }
+  let ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (_) { ss = null; } }
   if (!ss) {
     ss = SpreadsheetApp.create(title);
     id = ss.getId();
     props.setProperty(propKey, id);
   }
-  ['QUEUE', 'OUTPUT'].forEach((tabName) => {
-    let sh = ss.getSheetByName(tabName);
-    if (!sh) sh = ss.insertSheet(tabName);
+  ['QUEUE', 'OUTPUT'].forEach((tab) => {
+    let sh = ss.getSheetByName(tab);
+    if (!sh) sh = ss.insertSheet(tab);
     if (sh.getLastRow() === 0) {
-      sh.getRange(1, 1, 1, BRIDGE_SHEET_HEADERS[tabName].length).setValues([BRIDGE_SHEET_HEADERS[tabName]]);
-      sh.getRange(1, 1, 1, BRIDGE_SHEET_HEADERS[tabName].length).setFontWeight('bold').setBackground('#f0f4f8');
+      sh.getRange(1, 1, 1, BRIDGE_SHEET_HEADERS[tab].length).setValues([BRIDGE_SHEET_HEADERS[tab]]).setFontWeight('bold').setBackground('#f0f4f8');
       sh.setFrozenRows(1);
     }
-    sh.getRange(1, 1, Math.max(sh.getMaxRows(), 2), BRIDGE_SHEET_HEADERS[tabName].length).setNumberFormat('@');
+    sh.getRange(1, 1, Math.max(sh.getMaxRows(), 2), BRIDGE_SHEET_HEADERS[tab].length).setNumberFormat('@');
   });
-  const defaultSheet = ss.getSheetByName('Sheet1') || ss.getSheetByName('Trang tính1');
-  if (defaultSheet && ss.getSheets().length > 1 && defaultSheet.getLastRow() === 0) {
-    ss.deleteSheet(defaultSheet);
-  }
   return id;
 }
 
-/**
- * Cài lịch đồng bộ tập trung 5 phút/lần (tối ưu trong hạn mức 90 phút/ngày của Gmail cá nhân).
- */
 function setupSyncTrigger5Min() {
-  const existing = ScriptApp.getProjectTriggers();
-  existing.forEach((t) => {
-    if (t.getHandlerFunction() === 'scheduledSyncAndReconcile') {
-      ScriptApp.deleteTrigger(t);
-    }
+  ScriptApp.getProjectTriggers().forEach((t) => {
+    if (t.getHandlerFunction() === 'scheduledSyncAndReconcile') ScriptApp.deleteTrigger(t);
   });
   ScriptApp.newTrigger('scheduledSyncAndReconcile').timeBased().everyMinutes(5).create();
-  return { ok: true, message: 'Đã cài lịch đồng bộ tập trung 5 phút/lần.' };
+  return { ok: true, message: 'Đã cài lịch đồng bộ V2.0 (5 phút/lần).' };
 }
 
-/**
- * Lịch chạy nền tập trung: đồng bộ Drive + đọc kết quả 2 AI + đối chiếu.
- */
 function scheduledSyncAndReconcile() {
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(5000)) return { ok: false, skipped: true, reason: 'busy' };
+  if (!lock.tryLock(5000)) return { ok: false, skipped: true };
   try {
     const start = Date.now();
-    const syncRes = syncDriveChangesInternal_(true);
-    const aiRes = ingestAiResultsInternal_();
-    const recRes = reconcileAllInternal_();
-    const durationMs = Date.now() - start;
-    setSyncState_('last_trigger_run', JSON.stringify({
-      at: nowIso_(),
-      duration_ms: durationMs,
-      drive_changes: syncRes.changes_processed || 0,
-      ai_imported: aiRes.imported || 0,
-      reconciled_published: recRes.published || 0,
-      alerts_created: recRes.alerts || 0,
-    }));
-    return { ok: true, duration_ms: durationMs, syncRes, aiRes, recRes };
+    const cat = syncCatalogFromSourceSheetInternal_(false);
+    const ai = ingestAiResultsInternal_();
+    const rec = reconcileAllInternal_();
+    setSyncState_('last_trigger_run', JSON.stringify({ at: nowIso_(), duration_ms: Date.now() - start, catalog: cat.exams_count || 0, ai_imported: ai.imported || 0, published: rec.published || 0, alerts: rec.alerts || 0 }));
+    return { ok: true, cat, ai, rec };
   } finally {
     lock.releaseLock();
   }
 }
 
 // ============================================================================
-// 3. TIỆN ÍCH BẢO MẬT, SHEETS, ĐỊNH DẠNG VĂN BẢN THUẦN
+// 3. TIỆN ÍCH CƠ BẢN & BẢO MẬT
 // ============================================================================
 
 function getAdminSpreadsheet_() {
@@ -332,16 +283,12 @@ function getSheet_(name) {
   return sh;
 }
 
-/** Chống formula injection khi ghi dữ liệu tự nhập vào Google Sheets */
 function safeText_(val) {
   if (val === null || val === undefined) return '';
   const s = String(val);
   if (!s) return '';
-  const first = s.charAt(0);
-  if (first === '=' || first === '+' || first === '-' || first === '@' || first === '\t' || first === '\r') {
-    return "'" + s;
-  }
-  return s;
+  const c = s.charAt(0);
+  return (c === '=' || c === '+' || c === '-' || c === '@' || c === '\t' || c === '\r') ? "'" + s : s;
 }
 
 function readTable_(sheetName) {
@@ -351,19 +298,17 @@ function readTable_(sheetName) {
   if (lastRow < 2 || lastCol < 1) return [];
   const values = sh.getRange(1, 1, lastRow, lastCol).getDisplayValues();
   const headers = values[0];
-  const rows = [];
+  const out = [];
   for (let r = 1; r < values.length; r++) {
     const obj = { _row: r + 1 };
     let empty = true;
     for (let c = 0; c < headers.length; c++) {
-      const h = headers[c];
-      const v = values[r][c];
-      if (v !== '') empty = false;
-      obj[h] = v;
+      if (values[r][c] !== '') empty = false;
+      obj[headers[c]] = values[r][c];
     }
-    if (!empty) rows.push(obj);
+    if (!empty) out.push(obj);
   }
-  return rows;
+  return out;
 }
 
 function appendRowObj_(sheetName, obj) {
@@ -371,202 +316,518 @@ function appendRowObj_(sheetName, obj) {
   const headers = SHEET_HEADERS[sheetName];
   const row = headers.map((h) => safeText_(obj[h] !== undefined ? obj[h] : ''));
   const nextRow = sh.getLastRow() + 1;
-  const range = sh.getRange(nextRow, 1, 1, headers.length);
-  range.setNumberFormat('@');
-  range.setValues([row]);
+  sh.getRange(nextRow, 1, 1, headers.length).setNumberFormat('@').setValues([row]);
   return nextRow;
 }
 
-function updateRowObj_(sheetName, rowIndex, patchObj) {
+function updateRowObj_(sheetName, rowIndex, patch) {
   const sh = getSheet_(sheetName);
   const headers = SHEET_HEADERS[sheetName];
-  const current = sh.getRange(rowIndex, 1, 1, headers.length).getDisplayValues()[0];
-  const updated = headers.map((h, i) =>
-    patchObj[h] !== undefined ? safeText_(patchObj[h]) : current[i]
-  );
-  const range = sh.getRange(rowIndex, 1, 1, headers.length);
-  range.setNumberFormat('@');
-  range.setValues([updated]);
+  const cur = sh.getRange(rowIndex, 1, 1, headers.length).getDisplayValues()[0];
+  const upd = headers.map((h, i) => (patch[h] !== undefined ? safeText_(patch[h]) : cur[i]));
+  sh.getRange(rowIndex, 1, 1, headers.length).setNumberFormat('@').setValues([upd]);
 }
 
 function nowIso_() {
   return Utilities.formatDate(new Date(), TZ, "yyyy-MM-dd'T'HH:mm:ss+07:00");
 }
 
-function normalizeText_(s) {
-  return String(s || '')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/đ/g, 'd')
-    .replace(/Đ/g, 'D')
-    .toLowerCase()
-    .replace(/\s+/g, ' ')
-    .trim();
+function stripAccents_(s) {
+  return String(s || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D');
+}
+
+function normKey_(s) {
+  return stripAccents_(s).toLowerCase().replace(/\s+/g, ' ').trim();
+}
+
+function normSlug_(s) {
+  return normKey_(s).replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
 }
 
 function hashSecret_(secret, salt) {
-  const pepper = PropertiesService.getScriptProperties().getProperty('SERVER_PEPPER') || 'ap-pepper';
-  const raw = salt + '|' + pepper + '|' + String(secret);
-  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, raw, Utilities.Charset.UTF_8);
+  const pepper = PropertiesService.getScriptProperties().getProperty('SERVER_PEPPER') || 'ap-v2-pepper';
+  const digest = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, salt + '|' + pepper + '|' + String(secret), Utilities.Charset.UTF_8);
   return digest.map((b) => ('0' + ((b + 256) % 256).toString(16)).slice(-2)).join('');
 }
 
 function randomCode_(prefix, len) {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+  const hex = Utilities.getUuid().replace(/-/g, '');
   let out = '';
-  const bytes = Utilities.getUuid().replace(/-/g, '');
   for (let i = 0; i < len; i++) {
-    const idx = parseInt(bytes.substr((i * 2) % (bytes.length - 2), 2), 16) % chars.length;
-    out += chars.charAt(idx);
+    out += chars.charAt(parseInt(hex.substr((i * 2) % (hex.length - 2), 2), 16) % chars.length);
   }
-  return prefix ? prefix + out : out;
+  return (prefix || '') + out;
 }
 
 function getOrCreateChildFolder_(parent, name) {
   const it = parent.getFoldersByName(name);
-  if (it.hasNext()) return it.next();
-  return parent.createFolder(name);
+  return it.hasNext() ? it.next() : parent.createFolder(name);
 }
 
-function logAudit_(actorRole, actorId, action, targetId, detail) {
+function logAudit_(role, actorId, action, targetId, detail) {
   try {
-    appendRowObj_(SHEET_NAMES._AUDIT, {
-      ts: nowIso_(),
-      actor_role: actorRole,
-      actor_id: actorId,
-      action: action,
-      target_id: targetId,
-      detail: String(detail || '').slice(0, 500),
+    appendRowObj_(SHEET_NAMES.NHAT_KY, {
+      ts: nowIso_(), actor_role: role, actor_id: actorId, action: action,
+      target_id: targetId || '', detail: String(detail || '').slice(0, 500),
     });
   } catch (_) {}
 }
 
+function setConfig_(key, value) {
+  const rows = readTable_(SHEET_NAMES.CAU_HINH);
+  const f = rows.find((r) => r.key === key);
+  if (f) updateRowObj_(SHEET_NAMES.CAU_HINH, f._row, { value: value, updated_at: nowIso_() });
+  else appendRowObj_(SHEET_NAMES.CAU_HINH, { key: key, value: value, updated_at: nowIso_() });
+}
+
+function getConfig_(key, fallback) {
+  const f = readTable_(SHEET_NAMES.CAU_HINH).find((r) => r.key === key);
+  return f ? f.value : (fallback || '');
+}
+
 function setSyncState_(key, value) {
-  const rows = readTable_(SHEET_NAMES._SYNC_STATE);
-  const found = rows.find((r) => r.key === key);
-  if (found) {
-    updateRowObj_(SHEET_NAMES._SYNC_STATE, found._row, { value: value, updated_at: nowIso_() });
-  } else {
-    appendRowObj_(SHEET_NAMES._SYNC_STATE, { key: key, value: value, updated_at: nowIso_() });
-  }
+  const f = readTable_(SHEET_NAMES._SYNC_STATE).find((r) => r.key === key);
+  if (f) updateRowObj_(SHEET_NAMES._SYNC_STATE, f._row, { value: value, updated_at: nowIso_() });
+  else appendRowObj_(SHEET_NAMES._SYNC_STATE, { key: key, value: value, updated_at: nowIso_() });
 }
 
 function getSyncState_(key) {
-  const rows = readTable_(SHEET_NAMES._SYNC_STATE);
-  const found = rows.find((r) => r.key === key);
-  return found ? found.value : '';
+  const f = readTable_(SHEET_NAMES._SYNC_STATE).find((r) => r.key === key);
+  return f ? f.value : '';
 }
 
 function parseScore_(raw) {
   if (raw === null || raw === undefined) return null;
   const s = String(raw).trim();
-  if (s === '') return null;
-  const normalized = s.replace(/\s+/g, '').replace(',', '.');
-  if (!/^-?\d+(\.\d+)?$/.test(normalized)) return null;
-  const n = Number(normalized);
+  if (!s) return null;
+  const nStr = s.replace(/\s+/g, '').replace(',', '.');
+  if (!/^-?\d+(\.\d+)?$/.test(nStr)) return null;
+  const n = Number(nStr);
   return Number.isFinite(n) ? n : null;
 }
 
 function scoresEqual_(a, b) {
-  if (a === null || b === null) return false;
-  return Math.abs(a - b) < 1e-6;
+  return a !== null && b !== null && Math.abs(a - b) < 1e-6;
 }
 
 function extractDriveId_(input) {
   const s = String(input || '').trim();
   if (!s) return '';
-  if (/^[A-Za-z0-9_-]{18,}$/.test(s)) return s;
-  const m1 = s.match(/\/d\/([A-Za-z0-9_-]{15,})/);
+  if (/^[A-Za-z0-9_-]{12,}$/.test(s) && s.indexOf('/') === -1) return s;
+  const m1 = s.match(/\/folders\/([A-Za-z0-9_-]{12,})/);
   if (m1) return m1[1];
-  const m2 = s.match(/[?&]id=([A-Za-z0-9_-]{15,})/);
+  const m2 = s.match(/\/d\/([A-Za-z0-9_-]{12,})/);
   if (m2) return m2[1];
+  const m3 = s.match(/[?&]id=([A-Za-z0-9_-]{12,})/);
+  if (m3) return m3[1];
   return '';
 }
 
 // ============================================================================
-// 4. PHIÊN ĐĂNG NHẬP & PHÂN QUYỀN (CHỈ DỰA VÀO TOKEN MÁY CHỦ)
+// 4. ĐỘNG CƠ CÂY THƯ MỤC TỰ ĐỘNG TỪ CAY_THU_MUC (B..L TỪ DÒNG 6)
 // ============================================================================
 
-function createSession_(role, ownerId, classId, displayName, profileType, ttlHours) {
+function extractGrade_(gradeCol, classCol, folderName) {
+  const g = String(gradeCol || '').match(/(6|7|8|9|10|11|12)/);
+  if (g) return g[1];
+  const c = normKey_(classCol).match(/^(?:lop\s*)?(10|11|12|[6-9])/);
+  if (c) return c[1];
+  const f = normKey_(folderName).match(/(?:lop|toan|khoi)\s*(10|11|12|[6-9])/);
+  return f ? f[1] : '';
+}
+
+function normalizeClassName_(classCol, gradeCol) {
+  const cleaned = String(classCol || '').trim().replace(/^(?:lớp|lop)\s+/i, '').replace(/\s+/g, '').toUpperCase();
+  return cleaned || extractGrade_(gradeCol, classCol, '');
+}
+
+function displaySchoolYear_(raw) {
+  const s = String(raw || '').trim();
+  const m = s.match(/(\d{2,4})\s*[_/\-–]\s*(\d{2,4})/);
+  if (m) {
+    const y1 = m[1].length === 2 ? '20' + m[1] : m[1];
+    const y2 = m[2].length === 2 ? '20' + m[2] : m[2];
+    return 'Năm học ' + y1 + '–' + y2;
+  }
+  return s || 'Năm học 2026–2027';
+}
+
+function detectCategory_(name, path, phanLoai) {
+  const nk = normKey_(String(phanLoai || '') + ' ' + String(name || '') + ' ' + String(path || ''));
+  if (nk.indexOf('thuong xuyen') !== -1 || nk.indexOf('ktx') !== -1 || nk.indexOf('btvn') !== -1) return 'TX';
+  if (/dinh ky|gki|gkii|cki|ckii|hki|hkii|giua k[yi]|cuoi k[yi]/.test(nk)) return 'DK';
+  return '';
+}
+
+function detectTerm_(name, path) {
+  const list = [name, path];
+  for (let i = 0; i < list.length; i++) {
+    const nk = normKey_(list[i]);
+    if (/\b(?:1\.\s*)?gk\s*1\b|\bgki\b|giua\s*k[yi]\s*(?:i|1)\b/.test(nk)) return 'GKI';
+    if (/\b(?:3\.\s*)?gk\s*2\b|\bgkii\b|giua\s*k[yi]\s*(?:ii|2)\b/.test(nk)) return 'GKII';
+    if (/\b(?:4\.\s*)?ck\s*2\b|\bckii\b|\bhkii\b|cuoi\s*k[yi]\s*(?:ii|2)\b/.test(nk)) return 'CKII';
+    if (/\b(?:2\.\s*)?hk\s*1\b|\bhki\b|\bcki\b|\bck\s*1\b|cuoi\s*k[yi]\s*(?:i|1)\b/.test(nk)) return 'CKI';
+  }
+  return '';
+}
+
+function detectRoundNo_(name) {
+  const nk = normKey_(name).replace(/(?:ma\s*)?\bde\s*[_\-]?\s*0*\d+[a-z]?\b/g, ' ');
+  const m = nk.match(/(?:^|[\s_\-\.])(?:lan|l)\s*[_\-]?\s*0*(\d+)(?:$|[\s_\-\._])/);
+  return m ? parseInt(m[1], 10) : null;
+}
+
+function detectExamCode_(name) {
+  const m = normKey_(name).match(/(?:^|[\s_\-\.])de\s*[_\-]?\s*0*(\d+[a-z]?)(?:$|[\s_\-\.])/);
+  if (!m) return '';
+  return /^\d+$/.test(m[1]) ? 'D' + String(parseInt(m[1], 10)).padStart(2, '0') : 'D' + m[1].toUpperCase();
+}
+
+function isHiddenFolder_(name, phanLoai, path) {
+  const ns = normSlug_(name);
+  const nk = normKey_(name);
+  const pk = normKey_(phanLoai);
+  if (HIDDEN_FOLDER_EXACT[ns]) return true;
+  for (let i = 0; i < HIDDEN_KEYWORDS.length; i++) {
+    const kw = HIDDEN_KEYWORDS[i];
+    if (nk.indexOf(kw) !== -1 || pk.indexOf(kw) !== -1) return true;
+  }
+  if (path) {
+    const segs = String(path).split(/[/\\>]+/);
+    for (let s = 0; s < segs.length; s++) {
+      if (HIDDEN_FOLDER_EXACT[normSlug_(segs[s])]) return true;
+      const sk = normKey_(segs[s]);
+      for (let i = 0; i < HIDDEN_KEYWORDS.length; i++) {
+        if (sk.indexOf(HIDDEN_KEYWORDS[i]) !== -1) return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isOperationalFolder_(name, phanLoai) {
+  if (isHiddenFolder_(name, phanLoai, '')) return true;
+  const nk = normKey_(name);
+  const pk = normKey_(phanLoai);
+  if (/noi bo|xu ly|ket qua|bai lam|he thong|\bai\b/.test(pk)) return true;
+  if (/\b(?:cki|ckii|gki|gkii|hki|hkii)\b/.test(nk) && !/topo|cham|bai_lam|bai lam|bang_diem|bang diem|dap_an|dap an|xem_lai|xem lai/.test(nk)) return false;
+  return OPERATIONAL_KEYWORDS.some((kw) => nk.indexOf(kw) !== -1);
+}
+
+function buildCatalogAnalysis_(records, confirmedMap) {
+  const byId = {};
+  const childrenMap = {};
+  records.forEach((rec) => {
+    const node = Object.assign({}, rec, {
+      category: detectCategory_(rec.folder_name, rec.path, rec.phan_loai),
+      term: detectTerm_(rec.folder_name, rec.path),
+      round_no: detectRoundNo_(rec.folder_name),
+      exam_code: detectExamCode_(rec.folder_name),
+      is_hidden: isHiddenFolder_(rec.folder_name, rec.phan_loai, rec.path),
+      is_operational: isOperationalFolder_(rec.folder_name, rec.phan_loai),
+    });
+    byId[node.folder_id] = node;
+    const pid = node.parent_id || '__ROOT__';
+    if (!childrenMap[pid]) childrenMap[pid] = [];
+    childrenMap[pid].push(node.folder_id);
+  });
+
+  const visited = {};
+  function propagate(fid, pHidden, pGrade, pClass, pYear, pCat, pTerm) {
+    if (visited[fid]) return;
+    visited[fid] = true;
+    const n = byId[fid];
+    n.is_hidden = pHidden || n.is_hidden;
+    if (!n.grade) n.grade = pGrade;
+    if (!n.class_id) n.class_id = pClass;
+    if (!n.school_year) n.school_year = pYear;
+    if (!n.category) n.category = pCat || detectCategory_(n.folder_name, n.path, n.phan_loai);
+    n.term = detectTerm_(n.folder_name, '') || pTerm || n.term;
+    (childrenMap[fid] || []).forEach((cid) => propagate(cid, n.is_hidden, n.grade, n.class_id, n.school_year, n.category, n.term));
+  }
+
+  Object.keys(byId).forEach((fid) => {
+    if (!byId[fid].parent_id || !byId[byId[fid].parent_id]) propagate(fid, false, '', '', '', '', '');
+  });
+  Object.keys(byId).forEach((fid) => { if (!visited[fid]) propagate(fid, false, '', '', '', '', ''); });
+
+  const gradesMap = {};
+  Object.keys(byId).forEach((fid) => {
+    const n = byId[fid];
+    if (n.is_hidden || !n.class_id) return;
+    const g = n.grade || extractGrade_('', n.class_id, '');
+    if (!g) return;
+    if (!gradesMap[g]) gradesMap[g] = {};
+    gradesMap[g][n.class_id] = true;
+  });
+
+  const grades = Object.keys(gradesMap).sort((a, b) => (parseInt(a, 10) || 99) - (parseInt(b, 10) || 99)).map((g) => ({
+    grade: g,
+    label: 'Khối ' + g,
+    classes: Object.keys(gradesMap[g]).sort((a, b) => a.length - b.length || a.localeCompare(b)),
+  }));
+
+  const candIds = {};
+  const candidates = [];
+  Object.keys(byId).forEach((fid) => {
+    const n = byId[fid];
+    if (n.is_hidden || n.is_operational || !n.class_id) return;
+    const isCand = n.round_no !== null || (n.term && n.exam_code);
+    if (!isCand) return;
+    candIds[fid] = true;
+    candidates.push(n);
+  });
+
+  // Gộp thư mục lồng nhau kiểu lớp 9A: Lan 1 > CKI_Toan 9_Lan 1
+  const wrapperOfChild = {};
+  const wrapperWithChild = {};
+  candidates.forEach((n) => {
+    if (n.parent_id && candIds[n.parent_id]) {
+      const p = byId[n.parent_id];
+      if (p.class_id === n.class_id && p.round_no !== null && p.round_no === n.round_no && (!p.term || !n.term || p.term === n.term)) {
+        wrapperOfChild[n.folder_id] = p.folder_id;
+        wrapperWithChild[p.folder_id] = n.folder_id;
+      }
+    }
+  });
+
+  const bySlot = {};
+  candidates.forEach((n) => {
+    if (wrapperWithChild[n.folder_id]) return;
+    const wrapperId = wrapperOfChild[n.folder_id] || '';
+    const term = n.term || (wrapperId ? byId[wrapperId].term : '') || (n.category === 'TX' ? 'TX' : 'KHAC');
+    const cat = n.category || (term === 'TX' ? 'TX' : 'DK');
+    const rno = n.round_no !== null ? n.round_no : 1;
+    const termVn = TERM_LABELS[term] || (cat === 'TX' ? 'Kiểm tra thường xuyên' : 'Kiểm tra');
+    let title = termVn + ' – Lần ' + rno;
+    if (n.exam_code && !/lan\s*\d+/.test(normKey_(n.folder_name))) {
+      title += ' (' + n.exam_code.replace('D', 'Đề ') + ')';
+    }
+    const item = {
+      folder_id: n.folder_id,
+      wrapper_folder_id: wrapperId,
+      parent_id: n.parent_id,
+      grade: n.grade,
+      class_id: n.class_id,
+      school_year: n.school_year || 'Năm học 2026–2027',
+      category: cat,
+      term: term,
+      round_no: rno,
+      exam_code: n.exam_code || '',
+      raw_folder_name: n.folder_name,
+      display_title: title,
+      drive_url: n.drive_url,
+      path: n.path,
+      is_ambiguous: false,
+    };
+    const slotKey = [item.class_id, item.category, item.term, item.round_no].join('|');
+    if (!bySlot[slotKey]) bySlot[slotKey] = [];
+    bySlot[slotKey].push(item);
+  });
+
+  const exams = [];
+  const ambiguous = [];
+  Object.keys(bySlot).forEach((slotKey) => {
+    const grp = bySlot[slotKey];
+    if (grp.length === 1) { exams.push(grp[0]); return; }
+    const chosenId = (confirmedMap && confirmedMap[slotKey]) || '';
+    const picked = chosenId && grp.find((x) => x.folder_id === chosenId);
+    if (picked) { exams.push(picked); return; }
+    const distinctCodes = {};
+    grp.forEach((x) => { if (x.exam_code) distinctCodes[x.exam_code] = true; });
+    if (Object.keys(distinctCodes).length === grp.length) { grp.forEach((x) => exams.push(x)); return; }
+    grp[0].is_ambiguous = true;
+    ambiguous.push({ slot_key: slotKey, class_id: grp[0].class_id, candidates: grp });
+    exams.push(grp[0]);
+  });
+
+  exams.sort((a, b) =>
+    (parseInt(a.grade, 10) || 99) - (parseInt(b.grade, 10) || 99) ||
+    a.class_id.localeCompare(b.class_id) ||
+    (a.category === 'TX' ? 0 : 1) - (b.category === 'TX' ? 0 : 1) ||
+    (TERM_ORDER[a.term] || 9) - (TERM_ORDER[b.term] || 9) ||
+    a.round_no - b.round_no
+  );
+
+  return {
+    total_rows: Object.keys(byId).length,
+    grades: grades,
+    exams: exams,
+    ambiguous_alerts: ambiguous,
+  };
+}
+
+function readSourceCatalogRecords_(forceRefresh) {
+  const cache = CacheService.getScriptCache();
+  if (!forceRefresh) {
+    const cached = cache.get(CATALOG_CACHE_KEY);
+    if (cached) {
+      try { return JSON.parse(cached); } catch (_) {}
+    }
+  }
+  const ssId = PropertiesService.getScriptProperties().getProperty('CATALOG_SPREADSHEET_ID') || CATALOG_SPREADSHEET_ID;
+  const tabName = PropertiesService.getScriptProperties().getProperty('CATALOG_TAB') || CATALOG_TAB;
+  const ss = SpreadsheetApp.openById(ssId);
+  const sh = ss.getSheetByName(tabName);
+  if (!sh) throw new Error('Không tìm thấy trang "' + tabName + '" trong bảng danh mục ' + ssId);
+  const lastRow = sh.getLastRow();
+  if (lastRow < CATALOG_DATA_START_ROW) return [];
+  const vals = sh.getRange(CATALOG_DATA_START_ROW, 2, lastRow - CATALOG_DATA_START_ROW + 1, 11).getDisplayValues();
+  const records = [];
+  vals.forEach((r) => {
+    const fid = String(r[8] || '').trim() || extractDriveId_(r[3]);
+    if (!fid) return;
+    const cls = normalizeClassName_(r[1], r[0]);
+    records.push({
+      grade: extractGrade_(r[0], cls, r[2]),
+      class_id: cls,
+      folder_name: String(r[2] || '').trim(),
+      drive_url: String(r[3] || '').trim() || ('https://drive.google.com/drive/folders/' + fid),
+      school_year: displaySchoolYear_(r[4]),
+      level: String(r[5] || '').trim(),
+      phan_loai: String(r[6] || '').trim(),
+      path: String(r[7] || '').trim(),
+      folder_id: fid,
+      parent_id: String(r[9] || '').trim(),
+      status: String(r[10] || 'ACTIVE').trim(),
+    });
+  });
+  try {
+    const json = JSON.stringify(records);
+    if (json.length < 95000) cache.put(CATALOG_CACHE_KEY, json, CATALOG_CACHE_TTL_SEC);
+  } catch (_) {}
+  return records;
+}
+
+function syncCatalogFromSourceSheetInternal_(forceRefresh) {
+  const records = readSourceCatalogRecords_(forceRefresh);
+  let confirmedMap = {};
+  try { confirmedMap = JSON.parse(getConfig_('confirmed_folder_slots_json', '{}')); } catch (_) {}
+  const analysis = buildCatalogAnalysis_(records, confirmedMap);
+
+  const classes = readTable_(SHEET_NAMES.LOP_HOC);
+  const students = readTable_(SHEET_NAMES.HOC_SINH);
+  analysis.grades.forEach((g) => {
+    g.classes.forEach((cid) => {
+      const hasOff = students.some((s) => s.class_id.toUpperCase() === cid.toUpperCase() && s.profile_type === 'OFFICIAL');
+      const existing = classes.find((c) => c.class_id.toUpperCase() === cid.toUpperCase());
+      if (existing) {
+        if (hasOff && existing.has_roster !== 'true') {
+          updateRowObj_(SHEET_NAMES.LOP_HOC, existing._row, { grade: g.grade, has_roster: 'true', updated_at: nowIso_() });
+        }
+      } else {
+        appendRowObj_(SHEET_NAMES.LOP_HOC, {
+          class_id: cid, grade: g.grade, school_year: 'Năm học 2026–2027',
+          has_roster: hasOff ? 'true' : 'false', allow_self_register: hasOff ? 'false' : 'true', updated_at: nowIso_(),
+        });
+      }
+    });
+  });
+
+  const batches = readTable_(SHEET_NAMES.DOT_THI);
+  const alerts = readTable_(SHEET_NAMES.CAN_XU_LY);
+  let newCount = 0;
+  analysis.exams.forEach((ex) => {
+    const found = batches.find((b) => b.folder_id === ex.folder_id);
+    if (found) {
+      if (found.class_id.toUpperCase() !== ex.class_id.toUpperCase()) {
+        updateRowObj_(SHEET_NAMES.DOT_THI, found._row, { moved_warning_pending: 'true', raw_folder_name: ex.raw_folder_name, path: ex.path, updated_at: nowIso_() });
+        ensureAlert_(alerts, 'FOLDER_MOVED_CLASS', ex.folder_id, 'THU_MUC_DI_CHUYEN_LOP', found.class_id + ' -> ' + ex.class_id, found.batch_id, '', '1', '0', { old_class: found.class_id, new_class: ex.class_id, new_grade: ex.grade });
+      } else {
+        updateRowObj_(SHEET_NAMES.DOT_THI, found._row, {
+          wrapper_folder_id: ex.wrapper_folder_id, parent_id: ex.parent_id, grade: ex.grade,
+          school_year: ex.school_year, category: ex.category, term: ex.term, round_no: String(ex.round_no),
+          exam_code: ex.exam_code, raw_folder_name: ex.raw_folder_name, display_title: ex.display_title,
+          drive_url: ex.drive_url, path: ex.path, is_ambiguous: ex.is_ambiguous ? 'true' : 'false', updated_at: nowIso_(),
+        });
+      }
+    } else {
+      const codeSuf = ex.exam_code ? '_' + ex.exam_code : '';
+      let bid = ('BT_' + ex.class_id + '_' + ex.term + '_L' + ex.round_no + codeSuf).toUpperCase();
+      if (batches.some((b) => b.batch_id === bid)) bid += '_' + ex.folder_id.slice(-4).toUpperCase();
+      appendRowObj_(SHEET_NAMES.DOT_THI, {
+        batch_id: bid, folder_id: ex.folder_id, wrapper_folder_id: ex.wrapper_folder_id, parent_id: ex.parent_id,
+        grade: ex.grade, class_id: ex.class_id, school_year: ex.school_year, category: ex.category, term: ex.term,
+        round_no: String(ex.round_no), exam_code: ex.exam_code, raw_folder_name: ex.raw_folder_name,
+        display_title: ex.display_title, drive_url: ex.drive_url, path: ex.path,
+        exam_file_id: '', exam_file_name: '', exam_file_revision: '', has_combined_answer: 'false',
+        exam_release_confirmed: 'true', input_folder_id: ex.folder_id, state: 'DRAFT',
+        open_at: '', due_at: '', allow_resubmit: 'true', allow_download: 'true',
+        require_teacher_publish: 'false', max_score: '10', is_ambiguous: ex.is_ambiguous ? 'true' : 'false',
+        moved_warning_pending: 'false', updated_at: nowIso_(),
+      });
+      newCount++;
+    }
+  });
+
+  analysis.ambiguous_alerts.forEach((amb) => {
+    ensureAlert_(alerts, 'AMBIGUOUS_FOLDER', amb.slot_key, 'THU_MUC_TRUNG_DOT_CAN_XAC_NHAN', amb.candidates.map((c) => c.raw_folder_name).join(', '), '', '', '1', '0', amb);
+  });
+
+  setConfig_('last_catalog_sync_at', nowIso_());
+  return { ok: true, total_rows: analysis.total_rows, grades_count: analysis.grades.length, exams_count: analysis.exams.length, new_batches: newCount };
+}
+
+// ============================================================================
+// 5. PHIÊN & XÁC THỰC V2.0 (CHỌN KHỐI -> CHỌN LỚP -> ĐĂNG NHẬP)
+// ============================================================================
+
+function apiGetPublicStatus() {
+  const props = PropertiesService.getScriptProperties();
+  const configured = Boolean(props.getProperty('SPREADSHEET_ID'));
+  if (!configured) {
+    return { ok: true, version: APP_VERSION, mode: 'google_apps_script_v2', configured: false, grades: [], school_year: 'Năm học 2026–2027' };
+  }
+  const classes = readTable_(SHEET_NAMES.LOP_HOC);
+  const gMap = {};
+  classes.forEach((c) => {
+    const g = c.grade || extractGrade_('', c.class_id, '');
+    if (!g) return;
+    if (!gMap[g]) gMap[g] = [];
+    gMap[g].push({ class_id: c.class_id, has_roster: c.has_roster === 'true', allow_self_register: c.allow_self_register !== 'false' });
+  });
+  const grades = Object.keys(gMap).sort((a, b) => (parseInt(a, 10) || 99) - (parseInt(b, 10) || 99)).map((g) => ({
+    grade: g,
+    label: 'Khối ' + g,
+    classes: gMap[g].map((x) => x.class_id).sort(),
+    class_details: gMap[g].sort((a, b) => a.class_id.localeCompare(b.class_id)),
+  }));
+  return {
+    ok: true, version: APP_VERSION, mode: 'google_apps_script_v2', configured: true,
+    school_year: 'Năm học 2026–2027', grades: grades,
+    catalog_spreadsheet_id: CATALOG_SPREADSHEET_ID, root_folder_id: ROOT_FOLDER_ID,
+  };
+}
+
+function createSession_(role, ownerId, classId, grade, displayName, profileType, deviceId, ttlHours) {
   const token = Utilities.getUuid().replace(/-/g, '') + Utilities.getUuid().replace(/-/g, '');
-  const tokenHash = hashSecret_(token, 'SESSION_SALT');
-  const created = new Date();
-  const expires = new Date(created.getTime() + ttlHours * 3600 * 1000);
+  const now = new Date();
+  const exp = new Date(now.getTime() + ttlHours * 3600 * 1000);
   appendRowObj_(SHEET_NAMES._SESSIONS, {
-    token_hash: tokenHash,
-    role: role,
-    owner_id: ownerId,
-    class_id: classId || '',
-    display_name: displayName || '',
-    profile_type: profileType || '',
-    created_at: Utilities.formatDate(created, TZ, "yyyy-MM-dd'T'HH:mm:ss+07:00"),
-    expires_at: Utilities.formatDate(expires, TZ, "yyyy-MM-dd'T'HH:mm:ss+07:00"),
+    token_hash: hashSecret_(token, 'SESSION_SALT'),
+    role: role, owner_id: ownerId, class_id: classId || '', grade: grade || '',
+    display_name: displayName || '', profile_type: profileType || '', device_id: deviceId || '',
+    created_at: Utilities.formatDate(now, TZ, "yyyy-MM-dd'T'HH:mm:ss+07:00"),
+    expires_at: Utilities.formatDate(exp, TZ, "yyyy-MM-dd'T'HH:mm:ss+07:00"),
     revoked: 'false',
-    user_agent: 'html_service',
   });
   return token;
 }
 
 function verifySession_(token, requiredRole) {
-  if (!token || typeof token !== 'string') {
-    throw new Error('AUTH_REQUIRED: Vui lòng đăng nhập lại.');
-  }
-  const tokenHash = hashSecret_(token, 'SESSION_SALT');
-  const rows = readTable_(SHEET_NAMES._SESSIONS);
-  const found = rows.find((r) => r.token_hash === tokenHash);
-  if (!found || found.revoked === 'true') {
-    throw new Error('AUTH_REVOKED: Phiên đăng nhập đã hết hiệu lực hoặc đã bị thu hồi.');
-  }
-  if (new Date(found.expires_at).getTime() < Date.now()) {
-    throw new Error('AUTH_EXPIRED: Phiên đăng nhập đã hết hạn.');
-  }
-  if (requiredRole && found.role !== requiredRole) {
-    throw new Error('FORBIDDEN: Bạn không có quyền thực hiện thao tác này.');
-  }
+  if (!token) throw new Error('AUTH_REQUIRED: Vui lòng đăng nhập lại.');
+  const found = readTable_(SHEET_NAMES._SESSIONS).find((r) => r.token_hash === hashSecret_(token, 'SESSION_SALT'));
+  if (!found || found.revoked === 'true') throw new Error('AUTH_REVOKED: Phiên đăng nhập đã hết hiệu lực.');
+  if (new Date(found.expires_at).getTime() < Date.now()) throw new Error('AUTH_EXPIRED: Phiên đăng nhập đã hết hạn.');
+  if (requiredRole && found.role !== requiredRole) throw new Error('FORBIDDEN: Không có quyền truy cập.');
   return found;
-}
-
-function apiGetPublicStatus() {
-  const props = PropertiesService.getScriptProperties();
-  const configured = Boolean(props.getProperty('SPREADSHEET_ID') && props.getProperty('ROOT_FOLDER_ID'));
-  return {
-    ok: true,
-    version: APP_VERSION,
-    server_time_vn: nowIso_(),
-    mode: 'google_apps_script',
-    configured: configured,
-    classes: configured ? listDistinctClasses_() : [],
-  };
-}
-
-function listDistinctClasses_() {
-  const students = readTable_(SHEET_NAMES.HOC_SINH);
-  const batches = readTable_(SHEET_NAMES.DOT_THI);
-  const set = {};
-  students.forEach((s) => { if (s.class_id && s.status !== 'DISABLED') set[s.class_id] = true; });
-  batches.forEach((b) => { if (b.class_id) set[b.class_id] = true; });
-  return Object.keys(set).sort();
 }
 
 function apiVerifyToken(token) {
   try {
     const s = verifySession_(token);
-    let mustChangePin = false;
-    if (s.role === 'STUDENT') {
-      const auth = readTable_(SHEET_NAMES._AUTH).find((a) => a.owner_id === s.owner_id);
-      mustChangePin = Boolean(auth && auth.must_change_pin === 'true');
-    }
-    return {
-      ok: true,
-      session: {
-        role: s.role,
-        owner_id: s.owner_id,
-        class_id: s.class_id,
-        display_name: s.display_name,
-        profile_type: s.profile_type,
-        must_change_pin: mustChangePin,
-      },
-    };
+    return { ok: true, session: { role: s.role, owner_id: s.owner_id, class_id: s.class_id, grade: s.grade, display_name: s.display_name, profile_type: s.profile_type } };
   } catch (err) {
     return { ok: false, error: String(err.message || err) };
   }
@@ -574,1446 +835,578 @@ function apiVerifyToken(token) {
 
 function apiLogout(token) {
   if (!token) return { ok: true };
-  const tokenHash = hashSecret_(token, 'SESSION_SALT');
-  const rows = readTable_(SHEET_NAMES._SESSIONS);
-  const found = rows.find((r) => r.token_hash === tokenHash);
-  if (found) {
-    updateRowObj_(SHEET_NAMES._SESSIONS, found._row, { revoked: 'true' });
-  }
+  const f = readTable_(SHEET_NAMES._SESSIONS).find((r) => r.token_hash === hashSecret_(token, 'SESSION_SALT'));
+  if (f) updateRowObj_(SHEET_NAMES._SESSIONS, f._row, { revoked: 'true' });
   return { ok: true };
-}
-
-function apiTeacherLogin(password) {
-  const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
-  try {
-    const props = PropertiesService.getScriptProperties();
-    const hash = props.getProperty('TEACHER_PASS_HASH');
-    const salt = props.getProperty('TEACHER_PASS_SALT');
-    if (!hash || !salt) {
-      return { ok: false, error: 'Chưa khởi tạo mật khẩu giáo viên. Hãy chạy setupAnPhucSystem().' };
-    }
-    const candidate = hashSecret_(String(password || ''), salt);
-    if (candidate !== hash) {
-      logAudit_('ANON', 'teacher', 'LOGIN_FAILED', 'TEACHER', 'Sai mật khẩu');
-      return { ok: false, error: 'Mật khẩu giáo viên không chính xác.' };
-    }
-    const token = createSession_('TEACHER', 'TEACHER_ADMIN', '', 'Giáo viên quản trị', 'TEACHER', SESSION_TTL_HOURS_TEACHER);
-    logAudit_('TEACHER', 'TEACHER_ADMIN', 'LOGIN_OK', '', '');
-    return {
-      ok: true,
-      token: token,
-      session: { role: 'TEACHER', owner_id: 'TEACHER_ADMIN', display_name: 'Giáo viên quản trị', profile_type: 'TEACHER' },
-    };
-  } finally {
-    lock.releaseLock();
-  }
 }
 
 function apiStudentLogin(payload) {
   const lock = LockService.getScriptLock();
   lock.waitLock(5000);
   try {
-    const classId = String((payload && payload.class_id) || '').trim();
+    const classId = normalizeClassName_(payload && payload.class_id, '');
     const fullName = String((payload && payload.full_name) || '').trim();
-    const pin = String((payload && payload.pin) || '').trim(); // Giữ nguyên chuỗi & số 0 đầu
+    const pin = String((payload && payload.pin) || '').trim(); // Giữ nguyên số 0 đầu
+    if (!classId || !fullName || !pin) return { ok: false, error: 'Vui lòng nhập đầy đủ lớp, họ tên và 4 số cuối SĐT phụ huynh.' };
+    if (!/^\d{4,8}$/.test(pin)) return { ok: false, error: 'PIN phải gồm 4–8 chữ số (giữ nguyên số 0 ở đầu).' };
 
-    if (!classId || !fullName || !pin) {
-      return { ok: false, error: 'Vui lòng nhập đầy đủ lớp, họ tên và 4 số cuối SĐT phụ huynh (PIN).' };
-    }
-    if (!/^\d{4,8}$/.test(pin)) {
-      return { ok: false, error: 'PIN phải là chuỗi chữ số (4–8 số, giữ nguyên số 0 đầu).' };
-    }
-
-    const norm = normalizeText_(fullName);
-    const students = readTable_(SHEET_NAMES.HOC_SINH);
-    const authRows = readTable_(SHEET_NAMES._AUTH);
-
-    // Cho phép chọn chính xác owner_id nếu trùng tên sau khi máy chủ trả cờ duplicate_name
-    let candidates = students.filter(
-      (s) => normalizeText_(s.class_id) === normalizeText_(classId) &&
-             s.normalized_name === norm &&
-             s.status === 'ACTIVE' &&
-             s.profile_type === 'OFFICIAL'
+    const cands = readTable_(SHEET_NAMES.HOC_SINH).filter(
+      (s) => s.class_id.toUpperCase() === classId && s.normalized_name === normKey_(fullName) && s.profile_type === 'OFFICIAL' && s.status === 'ACTIVE'
     );
+    if (!cands.length) return { ok: false, error: 'Không tìm thấy học sinh khớp trong lớp này.' };
 
-    if (candidates.length === 0) {
-      return {
-        ok: false,
-        code: 'NOT_FOUND',
-        error: 'Không tìm thấy hồ sơ khớp trong danh sách lớp này. Bạn có thể tạo hồ sơ tạm nếu chưa có trong danh sách.',
-      };
-    }
-
-    // Nếu trùng tên, so khớp PIN trên từng ứng viên để tránh lộ thông tin không cần thiết
+    const authRows = readTable_(SHEET_NAMES._AUTH);
     const matched = [];
-    let lockedFound = false;
-    for (let i = 0; i < candidates.length; i++) {
-      const stu = candidates[i];
-      const auth = authRows.find((a) => a.owner_id === stu.owner_id);
-      if (!auth || !auth.pin_hash) continue;
-      if (auth.locked_until && new Date(auth.locked_until).getTime() > Date.now()) {
-        lockedFound = true;
-        continue;
-      }
-      if (hashSecret_(pin, auth.pin_salt) === auth.pin_hash) {
-        matched.push({ stu, auth });
-      }
-    }
+    let locked = false;
+    cands.forEach((stu) => {
+      const a = authRows.find((x) => x.owner_id === stu.owner_id);
+      if (!a || !a.pin_hash) return;
+      if (a.locked_until && new Date(a.locked_until).getTime() > Date.now()) { locked = true; return; }
+      if (hashSecret_(pin, a.pin_salt) === a.pin_hash) matched.push({ stu, a });
+    });
 
-    if (matched.length === 0) {
-      // Tăng bộ đếm thử sai cho ứng viên tương ứng
-      candidates.forEach((stu) => {
-        const auth = authRows.find((a) => a.owner_id === stu.owner_id);
-        if (!auth) return;
-        const attempts = (parseInt(auth.failed_attempts || '0', 10) || 0) + 1;
-        const patch = { failed_attempts: String(attempts), updated_at: nowIso_() };
-        if (attempts >= MAX_LOGIN_ATTEMPTS) {
-          patch.locked_until = Utilities.formatDate(new Date(Date.now() + LOCKOUT_MINUTES * 60000), TZ, "yyyy-MM-dd'T'HH:mm:ss+07:00");
-        }
-        updateRowObj_(SHEET_NAMES._AUTH, auth._row, patch);
+    if (!matched.length) {
+      cands.forEach((stu) => {
+        const a = authRows.find((x) => x.owner_id === stu.owner_id);
+        if (!a) return;
+        const att = (parseInt(a.failed_attempts || '0', 10) || 0) + 1;
+        const patch = { failed_attempts: String(att), updated_at: nowIso_() };
+        if (att >= MAX_LOGIN_ATTEMPTS) patch.locked_until = Utilities.formatDate(new Date(Date.now() + LOCKOUT_MINUTES * 60000), TZ, "yyyy-MM-dd'T'HH:mm:ss+07:00");
+        updateRowObj_(SHEET_NAMES._AUTH, a._row, patch);
       });
-      if (lockedFound) {
-        return { ok: false, error: 'Tài khoản đang tạm khóa do thử sai quá số lần. Vui lòng thử lại sau hoặc nhờ thầy mở khóa.' };
-      }
-      return { ok: false, error: 'Thông tin đăng nhập hoặc PIN không đúng.' };
+      return { ok: false, error: locked ? 'Tài khoản đang tạm khóa do thử sai quá số lần.' : 'Họ tên hoặc 4 số cuối điện thoại chưa đúng.' };
     }
+    if (matched.length > 1) return { ok: false, error: 'Có nhiều học sinh trùng tên và trùng PIN. Vui lòng nhờ thầy cấp PIN riêng.' };
 
-    if (matched.length > 1) {
-      return {
-        ok: false,
-        code: 'AMBIGUOUS_DUPLICATE',
-        error: 'Có nhiều học sinh trùng tên và trùng PIN. Vui lòng báo thầy cấp mã PIN riêng để phân biệt.',
-      };
-    }
-
-    const { stu, auth } = matched[0];
-    updateRowObj_(SHEET_NAMES._AUTH, auth._row, { failed_attempts: '0', locked_until: '', updated_at: nowIso_() });
-
-    const token = createSession_('STUDENT', stu.owner_id, stu.class_id, stu.display_name, stu.profile_type, SESSION_TTL_HOURS_STUDENT);
-    logAudit_('STUDENT', stu.owner_id, 'LOGIN_OK', stu.class_id, '');
-    return {
-      ok: true,
-      token: token,
-      session: {
-        role: 'STUDENT',
-        owner_id: stu.owner_id,
-        class_id: stu.class_id,
-        display_name: stu.display_name,
-        profile_type: stu.profile_type,
-        must_change_pin: auth.must_change_pin === 'true',
-      },
-    };
+    const { stu, a } = matched[0];
+    updateRowObj_(SHEET_NAMES._AUTH, a._row, { failed_attempts: '0', locked_until: '', updated_at: nowIso_() });
+    const ttl = payload.remember_device ? SESSION_TTL_HOURS_STUDENT : 24;
+    const token = createSession_('STUDENT', stu.owner_id, stu.class_id, stu.grade, stu.display_name, stu.profile_type, payload.device_id || '', ttl);
+    return { ok: true, token: token, session: { role: 'STUDENT', owner_id: stu.owner_id, class_id: stu.class_id, grade: stu.grade, display_name: stu.display_name, profile_type: stu.profile_type, must_change_pin: a.must_change_pin === 'true' } };
   } finally {
     lock.releaseLock();
   }
 }
 
-/** Tạo hồ sơ tạm cho lớp chưa có danh sách / thiếu tên / chờ kiểm tra số */
 function apiCreateTempProfile(payload) {
   const lock = LockService.getScriptLock();
   lock.waitLock(5000);
   try {
-    const classId = String((payload && payload.class_id) || '').trim();
+    const classId = normalizeClassName_(payload && payload.class_id, '');
     const fullName = String((payload && payload.full_name) || '').trim();
-    if (!classId || !fullName) {
-      return { ok: false, error: 'Vui lòng nhập đầy đủ lớp và họ tên.' };
+    if (!classId || !fullName) return { ok: false, error: 'Vui lòng nhập đầy đủ lớp và họ tên.' };
+
+    const cls = readTable_(SHEET_NAMES.LOP_HOC).find((c) => c.class_id.toUpperCase() === classId);
+    const hasOff = readTable_(SHEET_NAMES.HOC_SINH).some((s) => s.class_id.toUpperCase() === classId && s.profile_type === 'OFFICIAL');
+    if (hasOff || (cls && (cls.has_roster === 'true' || cls.allow_self_register === 'false'))) {
+      return { ok: false, error: 'Lớp đã có danh sách chính thức. Em không thể tự đăng ký hồ sơ tạm.' };
     }
 
-    const ownerId = 'TMP_' + randomCode_('', 10);
+    const grade = (cls && cls.grade) || extractGrade_('', classId, '');
+    const ownerId = randomCode_('TMP_', 8);
     const recoveryCode = randomCode_('KP-', 8);
     const salt = Utilities.getUuid();
-
     appendRowObj_(SHEET_NAMES.HOC_SINH, {
-      owner_id: ownerId,
-      class_id: classId,
-      display_name: fullName,
-      normalized_name: normalizeText_(fullName),
-      profile_type: 'TEMP',
-      status: 'TEMP_PENDING',
+      owner_id: ownerId, class_id: classId, grade: grade, display_name: fullName,
+      normalized_name: normKey_(fullName), profile_type: 'TEMP', status: 'TEMP_PENDING',
+      linked_to_owner_id: '', created_at: nowIso_(),
     });
-
     appendRowObj_(SHEET_NAMES._AUTH, {
-      owner_id: ownerId,
-      pin_hash: '',
-      pin_salt: '',
-      must_change_pin: 'false',
-      failed_attempts: '0',
-      locked_until: '',
-      recovery_code_hash: hashSecret_(recoveryCode, salt),
-      recovery_code_salt: salt,
-      note_masked: 'Hồ sơ tạm tự tạo',
-      updated_at: nowIso_(),
+      owner_id: ownerId, pin_hash: '', pin_salt: '', must_change_pin: 'false',
+      failed_attempts: '0', locked_until: '', recovery_code_hash: hashSecret_(recoveryCode, salt),
+      recovery_code_salt: salt, trusted_devices_json: '[]', note_masked: 'Hồ sơ tạm', updated_at: nowIso_(),
     });
-
-    const token = createSession_('STUDENT', ownerId, classId, fullName, 'TEMP', SESSION_TTL_HOURS_STUDENT);
-    logAudit_('STUDENT', ownerId, 'TEMP_PROFILE_CREATED', classId, fullName);
-    return {
-      ok: true,
-      token: token,
-      recovery_code: recoveryCode,
-      session: {
-        role: 'STUDENT',
-        owner_id: ownerId,
-        class_id: classId,
-        display_name: fullName,
-        profile_type: 'TEMP',
-        must_change_pin: false,
-      },
-      message: 'Đã tạo hồ sơ tạm. Hãy lưu lại mã khôi phục để xem lại lịch sử khi đổi máy.',
-    };
+    const token = createSession_('STUDENT', ownerId, classId, grade, fullName, 'TEMP', payload.device_id || '', SESSION_TTL_HOURS_STUDENT);
+    return { ok: true, token: token, recovery_code: recoveryCode, session: { role: 'STUDENT', owner_id: ownerId, class_id: classId, grade: grade, display_name: fullName, profile_type: 'TEMP' } };
   } finally {
     lock.releaseLock();
   }
 }
 
-/** Khôi phục hồ sơ tạm bằng mã khôi phục riêng */
 function apiRecoverTempProfile(recoveryCode) {
   const code = String(recoveryCode || '').trim().toUpperCase();
-  if (!code) return { ok: false, error: 'Vui lòng nhập mã khôi phục.' };
-  const authRows = readTable_(SHEET_NAMES._AUTH);
+  const auths = readTable_(SHEET_NAMES._AUTH);
   const students = readTable_(SHEET_NAMES.HOC_SINH);
-  for (let i = 0; i < authRows.length; i++) {
-    const a = authRows[i];
+  for (let i = 0; i < auths.length; i++) {
+    const a = auths[i];
     if (!a.recovery_code_hash || !a.recovery_code_salt) continue;
     if (hashSecret_(code, a.recovery_code_salt) === a.recovery_code_hash) {
-      const stu = students.find((s) => s.owner_id === a.owner_id);
-      if (!stu || stu.status === 'DISABLED') continue;
-      const token = createSession_('STUDENT', stu.owner_id, stu.class_id, stu.display_name, stu.profile_type, SESSION_TTL_HOURS_STUDENT);
-      return {
-        ok: true,
-        token: token,
-        session: {
-          role: 'STUDENT',
-          owner_id: stu.owner_id,
-          class_id: stu.class_id,
-          display_name: stu.display_name,
-          profile_type: stu.profile_type,
-          must_change_pin: false,
-        },
-      };
+      let stu = students.find((s) => s.owner_id === a.owner_id);
+      if (stu && stu.linked_to_owner_id) stu = students.find((s) => s.owner_id === stu.linked_to_owner_id) || stu;
+      if (!stu) continue;
+      const token = createSession_('STUDENT', stu.owner_id, stu.class_id, stu.grade, stu.display_name, stu.profile_type, '', SESSION_TTL_HOURS_STUDENT);
+      return { ok: true, token: token, session: { role: 'STUDENT', owner_id: stu.owner_id, class_id: stu.class_id, grade: stu.grade, display_name: stu.display_name, profile_type: stu.profile_type } };
     }
   }
   return { ok: false, error: 'Mã khôi phục không hợp lệ.' };
 }
 
-/** Cho học sinh đổi PIN sau lần đăng nhập đầu */
-function apiChangeOwnPin(token, oldPin, newPin) {
-  const sess = verifySession_(token, 'STUDENT');
-  const oPin = String(oldPin || '').trim();
-  const nPin = String(newPin || '').trim();
-  if (!/^\d{4,8}$/.test(nPin)) {
-    return { ok: false, error: 'PIN mới phải gồm 4–8 chữ số (giữ nguyên số 0 đầu).' };
-  }
-  const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
-  try {
-    const auth = readTable_(SHEET_NAMES._AUTH).find((a) => a.owner_id === sess.owner_id);
-    if (!auth || !auth.pin_hash) return { ok: false, error: 'Hồ sơ này không dùng PIN.' };
-    if (hashSecret_(oPin, auth.pin_salt) !== auth.pin_hash) {
-      return { ok: false, error: 'PIN hiện tại không đúng.' };
-    }
-    const newSalt = Utilities.getUuid();
-    updateRowObj_(SHEET_NAMES._AUTH, auth._row, {
-      pin_hash: hashSecret_(nPin, newSalt),
-      pin_salt: newSalt,
-      must_change_pin: 'false',
-      updated_at: nowIso_(),
-    });
-    logAudit_('STUDENT', sess.owner_id, 'PIN_CHANGED', sess.owner_id, '');
-    return { ok: true, message: 'Đã đổi PIN thành công.' };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-// ============================================================================
-// 5. NHẬP DANH SÁCH HỌC SINH TỪ TRANG Tat_ca (B/C/D/E TỪ DÒNG 4)
-// ============================================================================
-
-/**
- * Đọc tệp danh sách đã cung cấp qua trang giáo viên:
- * - Chỉ đọc trang Tat_ca từ dòng 4, cột B/C/D/E (Lớp, Tên, Điện thoại, Ghi chú).
- * - Không nhập lặp các trang lớp.
- * - Đối chiếu 367 tổng / 345 đủ định dạng / 22 cần kiểm tra.
- * - Không lưu SĐT hay PIN rõ vào vùng AI đọc hoặc bảng HOC_SINH.
- */
-function apiTeacherImportRosterRows(token, rowsFromClient, dryRun) {
-  verifySession_(token, 'TEACHER');
-  if (!Array.isArray(rowsFromClient) || rowsFromClient.length === 0) {
-    return { ok: false, error: 'Không có dòng dữ liệu nào để nhập.' };
-  }
-
-  const lock = LockService.getScriptLock();
-  lock.waitLock(15000);
-  try {
-    const existing = readTable_(SHEET_NAMES.HOC_SINH);
-    const existingByKey = {};
-    existing.forEach((s) => {
-      if (s.profile_type === 'OFFICIAL') {
-        const k = normalizeText_(s.class_id) + '|' + s.normalized_name;
-        if (!existingByKey[k]) existingByKey[k] = [];
-        existingByKey[k].push(s);
-      }
-    });
-
-    let totalRows = 0;
-    let validCount = 0;
-    let reviewCount = 0;
-    let inserted = 0;
-    let skippedDup = 0;
-    const issues = [];
-    const seenInFile = {};
-
-    const toAppendStudents = [];
-    const toAppendAuth = [];
-
-    rowsFromClient.forEach((r, idx) => {
-      const classId = String(r.class_id || r.B || '').trim();
-      const displayName = String(r.display_name || r.C || '').trim();
-      const phoneRaw = String(r.phone || r.D || '').trim();
-      const note = String(r.note || r.E || '').trim();
-      if (!classId && !displayName && !phoneRaw) return;
-      totalRows++;
-
-      const digits = phoneRaw.replace(/\D/g, '');
-      const hasValidPhone = digits.length >= 9 && digits.length <= 12;
-      const pin4 = hasValidPhone ? digits.slice(-4) : '';
-      const normName = normalizeText_(displayName);
-      const dupKey = normalizeText_(classId) + '|' + normName;
-      seenInFile[dupKey] = (seenInFile[dupKey] || 0) + 1;
-
-      const isDupName = seenInFile[dupKey] > 1;
-      const isValidFormat = Boolean(classId && displayName && hasValidPhone);
-
-      if (isValidFormat) {
-        validCount++;
-      } else {
-        reviewCount++;
-        issues.push({
-          row_no: r.row_no || (idx + 4),
-          class_id: classId,
-          display_name: displayName,
-          reason: !classId ? 'Thiếu lớp' : !displayName ? 'Thiếu họ tên' : 'SĐT thiếu/sai định dạng',
-        });
-      }
-
-      if (dryRun) return;
-
-      // Không tự ghi đè nếu đã tồn tại cùng lớp + cùng tên (chỉ tránh nhập lặp khi chạy lại)
-      const prevCount = (existingByKey[dupKey] || []).length;
-      if (prevCount >= seenInFile[dupKey]) {
-        skippedDup++;
-        return;
-      }
-
-      const ownerId = 'HS_' + randomCode_('', 8);
-      const status = isValidFormat ? 'ACTIVE' : 'PENDING_PHONE';
-      toAppendStudents.push({
-        owner_id: ownerId,
-        class_id: classId,
-        display_name: displayName,
-        normalized_name: normName,
-        profile_type: 'OFFICIAL',
-        status: status,
-      });
-
-      const salt = Utilities.getUuid();
-      toAppendAuth.push({
-        owner_id: ownerId,
-        pin_hash: pin4 ? hashSecret_(pin4, salt) : '',
-        pin_salt: pin4 ? salt : '',
-        must_change_pin: pin4 ? 'true' : 'false',
-        failed_attempts: '0',
-        locked_until: '',
-        recovery_code_hash: '',
-        recovery_code_salt: '',
-        note_masked: (isDupName ? 'TRUNG_TEN ' : '') + (hasValidPhone ? 'OK_SDT' : 'CAN_KIEM_TRA_SDT') + (note ? ' | ' + note.slice(0, 40) : ''),
-        updated_at: nowIso_(),
-      });
-      inserted++;
-    });
-
-    if (!dryRun && toAppendStudents.length > 0) {
-      const shStu = getSheet_(SHEET_NAMES.HOC_SINH);
-      const shAuth = getSheet_(SHEET_NAMES._AUTH);
-      const stuStart = shStu.getLastRow() + 1;
-      const stuVals = toAppendStudents.map((o) => SHEET_HEADERS.HOC_SINH.map((h) => safeText_(o[h])));
-      shStu.getRange(stuStart, 1, stuVals.length, SHEET_HEADERS.HOC_SINH.length).setNumberFormat('@').setValues(stuVals);
-
-      const authStart = shAuth.getLastRow() + 1;
-      const authVals = toAppendAuth.map((o) => SHEET_HEADERS._AUTH.map((h) => safeText_(o[h])));
-      shAuth.getRange(authStart, 1, authVals.length, SHEET_HEADERS._AUTH.length).setNumberFormat('@').setValues(authVals);
-      logAudit_('TEACHER', 'TEACHER_ADMIN', 'IMPORT_ROSTER', '', 'total=' + totalRows + ',inserted=' + inserted + ',review=' + reviewCount);
-    }
-
-    return {
-      ok: true,
-      dry_run: Boolean(dryRun),
-      summary: {
-        total_rows: totalRows,
-        valid_format: validCount,
-        needs_review: reviewCount,
-        inserted: inserted,
-        skipped_existing: skippedDup,
-        expected_check: { total: 367, valid: 345, review: 22 },
-      },
-      issues: issues.slice(0, 50),
-    };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-/** Giáo viên nhập trực tiếp từ Spreadsheet ID chứa trang Tat_ca (chỉ đọc) */
-function apiTeacherImportRosterFromSheetId(token, rosterSheetUrlOrId, dryRun) {
-  verifySession_(token, 'TEACHER');
-  const id = extractDriveId_(rosterSheetUrlOrId);
-  if (!id) return { ok: false, error: 'ID hoặc liên kết Google Sheets danh sách không hợp lệ.' };
-  const ss = SpreadsheetApp.openById(id);
-  const sh = ss.getSheetByName('Tat_ca');
-  if (!sh) return { ok: false, error: 'Không tìm thấy trang "Tat_ca" trong bảng tính danh sách.' };
-  const lastRow = sh.getLastRow();
-  if (lastRow < 4) return { ok: false, error: 'Trang Tat_ca chưa có dữ liệu từ dòng 4.' };
-  // Cột B=2, C=3, D=4, E=5
-  const vals = sh.getRange(4, 2, lastRow - 3, 4).getDisplayValues();
-  const rows = vals.map((v, i) => ({
-    row_no: i + 4,
-    class_id: v[0],
-    display_name: v[1],
-    phone: v[2],
-    note: v[3],
-  }));
-  return apiTeacherImportRosterRows(token, rows, dryRun);
-}
-
-// ============================================================================
-// 6. DANH MỤC ĐỀ & ĐỒNG BỘ DRIVE QUA Drive.Changes.list
-// ============================================================================
-
-function parseExamMetadataFromName_(name, folderPath) {
-  const full = (folderPath ? folderPath + '/' : '') + String(name || '');
-  const yearMatch = full.match(/20\d{2}/);
-  const classMatch = full.match(/(?:lop|khối|khoi|t)?\s*([6-9][A-Z0-9]*)/i);
-  const isEndTerm1 = /2\.\s*HKI|CKI|Cuoi\s*ki\s*I|Cuoi\s*ky\s*I/i.test(full);
-  const term = isEndTerm1 ? 'CKI' : (/HKII|CKII/i.test(full) ? 'CKII' : (/GKI/i.test(full) ? 'GKI' : (/GKII/i.test(full) ? 'GKII' : 'KHAC')));
-  // Không biến "Đề 01" thành "Lần 1"
-  const roundMatch = full.match(/(?:Lần|Lan)\s*(\d+)/i);
-  const examCodeMatch = full.match(/(?:Đề|De)\s*0*(\d+[A-Z]?)/i);
-  const isAnswer = /(?:^|[_\s\-])(DA|dap\s*an|loi\s*giai|huong\s*dan\s*cham)(?:[_\s\-.]|$)/i.test(String(name || ''));
-  const isCombinedWithKey = /(?:de\s*va\s*dap\s*an|kem\s*loi\s*giai|co\s*dap\s*an)/i.test(String(name || ''));
-
-  return {
-    year: yearMatch ? yearMatch[0] : String(new Date().getFullYear()),
-    class_id: classMatch ? classMatch[1].toUpperCase() : '',
-    term: term,
-    round_no: roundMatch ? roundMatch[1] : '1',
-    exam_code: examCodeMatch ? ('D' + String(examCodeMatch[1]).padStart(2, '0')) : '',
-    is_answer_or_combined: isAnswer || isCombinedWithKey,
-  };
-}
-
-function syncDriveChangesInternal_(force) {
-  const cache = CacheService.getScriptCache();
-  if (!force) {
-    const lastTs = Number(cache.get(DRIVE_SYNC_CACHE_KEY) || '0');
-    if (Date.now() - lastTs < DRIVE_SYNC_MIN_INTERVAL_MS) {
-      return { ok: true, skipped_by_cache: true, changes_processed: 0 };
-    }
-  }
-
+function apiTeacherLogin(password) {
   const props = PropertiesService.getScriptProperties();
-  let pageToken = props.getProperty('DRIVE_CHANGES_TOKEN');
-  const examsFolderId = props.getProperty('EXAMS_FOLDER_ID');
-  const geminiOutId = props.getProperty('GEMINI_OUT_FOLDER_ID');
-  const dotOutId = props.getProperty('DOT_OUT_FOLDER_ID');
-
-  if (!pageToken) {
-    try {
-      pageToken = String(Drive.Changes.getStartPageToken().startPageToken);
-      props.setProperty('DRIVE_CHANGES_TOKEN', pageToken);
-    } catch (err) {
-      return { ok: false, error: 'Chưa bật dịch vụ Drive API nâng cao (Drive v3): ' + err };
-    }
+  if (hashSecret_(String(password || ''), props.getProperty('TEACHER_PASS_SALT') || '') !== props.getProperty('TEACHER_PASS_HASH')) {
+    return { ok: false, error: 'Mật khẩu giáo viên không chính xác.' };
   }
-
-  let changesProcessed = 0;
-  let newExamsIndexed = 0;
-  let currentToken = pageToken;
-  let nextPageToken = null;
-  const batches = readTable_(SHEET_NAMES.DOT_THI);
-
-  do {
-    const resp = Drive.Changes.list(currentToken, {
-      includeRemoved: true,
-      pageSize: 100,
-      fields: 'nextPageToken,newStartPageToken,changes(fileId,removed,file(id,name,mimeType,parents,trashed,version,modifiedTime))',
-    });
-
-    const changes = resp.changes || [];
-    changes.forEach((ch) => {
-      changesProcessed++;
-      if (!ch.file || ch.removed || ch.file.trashed) return;
-      const parents = ch.file.parents || [];
-
-      // Cập nhật exam_revision nếu tệp đề thay đổi
-      if (examsFolderId && parents.indexOf(examsFolderId) !== -1) {
-        const meta = parseExamMetadataFromName_(ch.file.name, '');
-        if (meta.is_answer_or_combined) return; // Ẩn đáp án / tệp gộp lời giải
-        const existing = batches.find((b) => b.exam_file_id === ch.file.id);
-        if (existing) {
-          updateRowObj_(SHEET_NAMES.DOT_THI, existing._row, {
-            exam_revision: String(ch.file.version || ch.file.modifiedTime || ''),
-          });
-        } else {
-          const batchId = ('BT_' + meta.year + '_' + (meta.class_id || 'CHUNG') + '_' + meta.term + '_L' + meta.round_no + '_' + (meta.exam_code || randomCode_('', 4))).toUpperCase();
-          appendRowObj_(SHEET_NAMES.DOT_THI, {
-            batch_id: batchId,
-            year: meta.year,
-            class_id: meta.class_id || 'CHUNG',
-            category: 'KIEM_TRA',
-            term: meta.term,
-            round_no: meta.round_no,
-            exam_code: meta.exam_code || 'D01',
-            exam_revision: String(ch.file.version || '1'),
-            exam_file_id: ch.file.id,
-            input_folder_id: props.getProperty('AI_INPUT_FOLDER_ID') || '',
-            state: 'DRAFT',
-            title: ch.file.name.replace(/\.[^/.]+$/, ''),
-            allow_temp_profile: 'true',
-            require_teacher_publish: 'true',
-            exam_type: 'IMPORTANT',
-            max_score: '10',
-            class_access_code: '',
-            is_paper_exam: 'false',
-          });
-          newExamsIndexed++;
-        }
-      }
-
-      // Đánh dấu cần đọc lại kết quả AI nếu có tệp mới trong vùng đầu ra
-      if ((geminiOutId && parents.indexOf(geminiOutId) !== -1) || (dotOutId && parents.indexOf(dotOutId) !== -1)) {
-        setSyncState_('ai_output_dirty', 'true');
-      }
-    });
-
-    if (resp.newStartPageToken) {
-      props.setProperty('DRIVE_CHANGES_TOKEN', String(resp.newStartPageToken));
-    }
-    nextPageToken = resp.nextPageToken || null;
-    if (nextPageToken) currentToken = nextPageToken;
-  } while (nextPageToken);
-
-  cache.put(DRIVE_SYNC_CACHE_KEY, String(Date.now()), 300);
-  return { ok: true, changes_processed: changesProcessed, new_exams_indexed: newExamsIndexed };
-}
-
-function apiTeacherSyncNow(token) {
-  verifySession_(token, 'TEACHER');
-  const lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) {
-    return { ok: false, error: 'Hệ thống đang đồng bộ, vui lòng đợi vài giây rồi thử lại.' };
-  }
-  try {
-    const syncRes = syncDriveChangesInternal_(true);
-    const aiRes = ingestAiResultsInternal_();
-    const recRes = reconcileAllInternal_();
-    return { ok: true, sync: syncRes, ai: aiRes, reconcile: recRes, synced_at: nowIso_() };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function apiTeacherCreateBatch(token, payload) {
-  verifySession_(token, 'TEACHER');
-  const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
-  try {
-    const props = PropertiesService.getScriptProperties();
-    const year = String(payload.year || new Date().getFullYear()).trim();
-    const classId = String(payload.class_id || '9A').trim();
-    const term = String(payload.term || 'CKI').trim();
-    const roundNo = String(payload.round_no || '1').trim();
-    const examCode = String(payload.exam_code || 'D01').trim();
-    const batchId = String(payload.batch_id || (year + '_' + classId + '_' + term + '_L' + roundNo + '_' + examCode)).replace(/[^A-Za-z0-9_\-]/g, '').toUpperCase();
-
-    const existing = readTable_(SHEET_NAMES.DOT_THI).find((b) => b.batch_id === batchId);
-    if (existing) {
-      return { ok: false, error: 'Mã đợt thi đã tồn tại: ' + batchId };
-    }
-
-    appendRowObj_(SHEET_NAMES.DOT_THI, {
-      batch_id: batchId,
-      year: year,
-      class_id: classId,
-      category: String(payload.category || 'KIEM_TRA'),
-      term: term,
-      round_no: roundNo,
-      exam_code: examCode,
-      exam_revision: '1',
-      exam_file_id: extractDriveId_(payload.exam_file_id || ''),
-      input_folder_id: props.getProperty('AI_INPUT_FOLDER_ID') || '',
-      state: String(payload.state || 'OPEN'),
-      title: String(payload.title || ('Đợt ' + batchId)),
-      allow_temp_profile: payload.allow_temp_profile === false ? 'false' : 'true',
-      require_teacher_publish: payload.exam_type === 'PRACTICE' ? 'false' : 'true',
-      exam_type: payload.exam_type === 'PRACTICE' ? 'PRACTICE' : 'IMPORTANT',
-      max_score: String(payload.max_score || '10'),
-      class_access_code: String(payload.class_access_code || '').trim(),
-      is_paper_exam: payload.is_paper_exam ? 'true' : 'false',
-    });
-    logAudit_('TEACHER', 'TEACHER_ADMIN', 'CREATE_BATCH', batchId, payload.title || '');
-    return { ok: true, batch_id: batchId };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-function apiTeacherUpdateBatchState(token, batchId, newState) {
-  verifySession_(token, 'TEACHER');
-  const allowed = ['DRAFT', 'OPEN', 'CLOSED', 'ARCHIVED'];
-  if (allowed.indexOf(newState) === -1) return { ok: false, error: 'Trạng thái không hợp lệ.' };
-  const row = readTable_(SHEET_NAMES.DOT_THI).find((b) => b.batch_id === batchId);
-  if (!row) return { ok: false, error: 'Không tìm thấy đợt thi.' };
-  updateRowObj_(SHEET_NAMES.DOT_THI, row._row, { state: newState });
-  return { ok: true };
+  const token = createSession_('TEACHER', 'TEACHER_ADMIN', '', '', 'Giáo viên quản trị', 'TEACHER', '', SESSION_TTL_HOURS_TEACHER);
+  return { ok: true, token: token, session: { role: 'TEACHER', owner_id: 'TEACHER_ADMIN', display_name: 'Giáo viên quản trị' } };
 }
 
 // ============================================================================
-// 7. CỔNG HỌC SINH: XEM ĐỢT, TẢI TRANG TUẦN TỰ, NỘP BÀI CHỐNG TRÙNG
+// 6. TRANG CHỦ HỌC SINH, CÂY THƯ MỤC, NỘP BÀI, KẾT QUẢ & CHẤM LẠI
 // ============================================================================
 
-function apiStudentListBatches(token, classAccessCode) {
-  const sess = verifySession_(token, 'STUDENT');
-  // Đồng bộ nền nhẹ nếu chỉ mục đã cũ (có cache + khóa ngắn)
-  try { syncDriveChangesInternal_(false); } catch (_) {}
-
-  const batches = readTable_(SHEET_NAMES.DOT_THI);
-  const subs = readTable_(SHEET_NAMES.BAI_NOP).filter((s) => s.owner_id === sess.owner_id);
-  const pubs = readTable_(SHEET_NAMES.CONG_BO);
-  const kqs = readTable_(SHEET_NAMES.KQ_NGUON);
-  const codeInput = String(classAccessCode || '').trim().toUpperCase();
-
-  const visible = batches.filter((b) => {
-    if (b.state !== 'OPEN') return false;
-    const sameClass = normalizeText_(b.class_id) === normalizeText_(sess.class_id) || b.class_id === 'CHUNG';
-    if (!sameClass) return false;
-    if (sess.profile_type === 'TEMP' && b.allow_temp_profile === 'false') return false;
-    if (b.class_access_code && b.class_access_code.toUpperCase() !== codeInput) return false;
-    return true;
-  });
-
-  const result = visible.map((b) => {
-    const mySubs = subs.filter((s) => s.batch_id === b.batch_id).sort((x, y) => Number(y.version_no) - Number(x.version_no));
-    const latest = mySubs[0] || null;
-    let statusText = 'Chưa nộp';
-    let score = null;
-    let maxScore = b.max_score || '10';
-    let publicationId = null;
-    let canViewGraded = false;
-
-    if (latest) {
-      const pub = pubs.find(
-        (p) => p.submission_id === latest.submission_id &&
-               p.version_no === latest.version_no &&
-               p.review_round === latest.review_round &&
-               p.state === 'PUBLISHED'
-      );
-      if (pub) {
-        statusText = 'Đã công bố';
-        score = pub.score;
-        maxScore = pub.max_score || maxScore;
-        publicationId = pub.publication_id;
-        canViewGraded = Boolean(pub.chosen_file_id);
-      } else {
-        const distinctSources = {};
-        kqs.forEach((k) => {
-          if (k.submission_id === latest.submission_id && k.version_no === latest.version_no && k.review_round === latest.review_round && k.state === 'FINAL') {
-            distinctSources[k.source] = true;
-          }
-        });
-        const cnt = Object.keys(distinctSources).length;
-        statusText = cnt === 0 ? 'Đã nộp' : (cnt === 1 ? 'Đã nhận 1/2 kết quả' : 'Đang đối soát / chờ thầy duyệt');
-      }
-    }
-
-    return {
-      batch_id: b.batch_id,
-      title: b.title || b.batch_id,
-      year: b.year,
-      class_id: b.class_id,
-      term: b.term,
-      round_no: b.round_no,
-      exam_code: b.exam_code,
-      is_paper_exam: b.is_paper_exam === 'true',
-      has_exam_file: Boolean(b.exam_file_id),
-      latest_submission: latest ? {
-        submission_id: latest.submission_id,
-        version_no: latest.version_no,
-        review_round: latest.review_round,
-        page_count: latest.page_count,
-        submitted_at: latest.submitted_at,
-        receipt: latest.receipt,
-        status_text: statusText,
-        score: score,
-        max_score: maxScore,
-        publication_id: publicationId,
-        can_view_graded: canViewGraded,
-      } : null,
-    };
-  });
-
-  return { ok: true, batches: result };
-}
-
-/** Tải từng trang tạm ngoài vùng AI quét (hỗ trợ resume khi mất mạng) */
-function apiStudentUploadTempPage(token, payload) {
-  const sess = verifySession_(token, 'STUDENT');
-  const batchId = String(payload.batch_id || '').trim();
-  const clientSessionId = String(payload.client_session_id || '').trim();
-  const pageIndex = Number(payload.page_index || 1);
-  const mimeType = String(payload.mime_type || 'image/jpeg');
-  const base64Data = String(payload.base64_data || '');
-
-  if (!batchId || !clientSessionId || !base64Data) {
-    return { ok: false, error: 'Thiếu dữ liệu trang tải lên.' };
-  }
-
-  const batch = readTable_(SHEET_NAMES.DOT_THI).find((b) => b.batch_id === batchId);
-  if (!batch || batch.state !== 'OPEN') {
-    return { ok: false, error: 'Đợt thi hiện không mở nhận bài.' };
-  }
-
-  const props = PropertiesService.getScriptProperties();
-  const tempFolder = DriveApp.getFolderById(props.getProperty('TEMP_UPLOAD_FOLDER_ID'));
-
-  // Kiểm tra idempotency: nếu trang đã tải thành công trong cùng session thì trả lại ID cũ
-  const existingTemp = readTable_(SHEET_NAMES._UPLOAD_TEMP).find(
-    (u) => u.client_session_id === clientSessionId && u.owner_id === sess.owner_id && Number(u.page_index) === pageIndex && u.status === 'UPLOADED'
+function buildStudentHomeData_(classId, ownerId) {
+  const clsNorm = classId.toUpperCase();
+  const batches = readTable_(SHEET_NAMES.DOT_THI).filter(
+    (b) => b.class_id.toUpperCase() === clsNorm &&
+           ['OPEN', 'UPCOMING', 'CLOSED'].indexOf(b.state) !== -1 &&
+           b.moved_warning_pending !== 'true' &&
+           !(b.has_combined_answer === 'true' && b.exam_release_confirmed !== 'true')
+  ).sort((a, b) =>
+    (a.category === 'TX' ? 0 : 1) - (b.category === 'TX' ? 0 : 1) ||
+    (TERM_ORDER[a.term] || 9) - (TERM_ORDER[b.term] || 9) ||
+    (parseInt(a.round_no, 10) || 0) - (parseInt(b.round_no, 10) || 0)
   );
-  if (existingTemp) {
-    return { ok: true, reused: true, temp_file_id: existingTemp.temp_file_id, page_index: pageIndex };
+
+  const subs = ownerId ? readTable_(SHEET_NAMES.BAI_NOP).filter((s) => s.owner_id === ownerId) : [];
+  const kqs = ownerId ? readTable_(SHEET_NAMES.KQ_NGUON) : [];
+  const pubs = ownerId ? readTable_(SHEET_NAMES.CONG_BO).filter((p) => p.owner_id === ownerId && p.is_latest === 'true' && p.state === 'PUBLISHED') : [];
+  const reviews = ownerId ? readTable_(SHEET_NAMES.CHAM_LAI).filter((r) => r.owner_id === ownerId) : [];
+
+  const pending = [];
+  const results = [];
+  const openExams = [];
+  const txItems = [];
+  const dkMap = {};
+
+  batches.forEach((b) => {
+    const mySubs = subs.filter((s) => s.batch_id === b.batch_id).sort((x, y) => Number(y.version_no) - Number(x.version_no));
+    const sub = mySubs[0] || null;
+    let statusCode = b.state === 'UPCOMING' ? 'UPCOMING' : b.state === 'CLOSED' ? 'CLOSED' : 'CHUA_NOP';
+    let statusLabel = b.state === 'UPCOMING' ? 'Sắp mở' : b.state === 'CLOSED' ? 'Đã đóng' : 'Chưa nộp bài';
+    let pubInfo = null;
+    let revInfo = null;
+    if (sub) {
+      const pub = pubs.find((p) => p.submission_id === sub.submission_id);
+      const rv = reviews.find((r) => r.submission_id === sub.submission_id && (r.status === 'PENDING' || r.status === 'IN_PROGRESS'));
+      if (rv) { statusCode = 'DANG_CHAM_LAI'; statusLabel = 'Đang chấm lại'; revInfo = rv; }
+      else if (pub) { statusCode = 'DA_TRA_BAI'; statusLabel = 'Đã có kết quả'; pubInfo = pub; }
+      else {
+        const myKqs = kqs.filter((k) => k.submission_id === sub.submission_id && k.version_no === sub.version_no && k.review_round === sub.review_round);
+        const finals = myKqs.filter((k) => k.status === 'FINAL');
+        statusCode = myKqs.length ? 'DANG_CHAM' : 'DA_NOP';
+        statusLabel = myKqs.length ? (finals.length === 1 ? 'Đang chấm (1/2)' : 'Đang đối soát') : 'Đã nộp bài';
+      }
+    }
+    const item = {
+      batch_id: b.batch_id, title: b.display_title, class_id: b.class_id, grade: b.grade,
+      school_year: b.school_year, category: b.category, term: b.term,
+      term_label: TERM_LABELS[b.term] || b.term, round_no: parseInt(b.round_no, 10) || 1,
+      batch_state: b.state, open_at: b.open_at, due_at: b.due_at,
+      allow_resubmit: b.allow_resubmit !== 'false', allow_download: b.allow_download !== 'false',
+      has_exam_file: Boolean(b.exam_file_id), exam_file_name: b.exam_file_name,
+      status_code: statusCode, status_label: statusLabel,
+      submission: sub ? { submission_id: sub.submission_id, version_no: sub.version_no, review_round: sub.review_round, page_count: sub.page_count, receipt: sub.receipt, submitted_at: sub.submitted_at } : null,
+      result: pubInfo ? { publication_id: pubInfo.publication_id, score: pubInfo.score, max_score: pubInfo.max_score, published_at: pubInfo.published_at, teacher_comment: pubInfo.teacher_comment, has_graded_file: Boolean(pubInfo.chosen_file_id), allow_download: b.allow_download !== 'false' } : null,
+      review: revInfo ? { request_id: revInfo.request_id, status: revInfo.status, reason: revInfo.reason } : null,
+    };
+    if (b.state === 'OPEN' && !sub) pending.push(item);
+    if (b.state === 'OPEN') openExams.push(item);
+    if (sub) results.push(item);
+    if (b.category === 'TX') txItems.push(item);
+    else {
+      const tl = TERM_LABELS[b.term] || 'Khác';
+      if (!dkMap[tl]) dkMap[tl] = [];
+      dkMap[tl].push(item);
+    }
+  });
+
+  const tree = [];
+  if (txItems.length) tree.push({ group_key: 'TX', label: 'Kiểm tra thường xuyên', items: txItems, has_pending: txItems.some((x) => x.status_code === 'CHUA_NOP') });
+  const dkKeys = Object.keys(dkMap);
+  if (dkKeys.length) {
+    const subgroups = dkKeys.map((k) => ({ term_label: k, items: dkMap[k], has_pending: dkMap[k].some((x) => x.status_code === 'CHUA_NOP') }));
+    tree.push({ group_key: 'DK', label: 'Kiểm tra định kỳ', subgroups: subgroups, has_pending: subgroups.some((s) => s.has_pending) });
   }
-
-  // Ghi tệp ngoài lock để không giữ khóa khi tải ảnh/PDF
-  const decoded = Utilities.base64Decode(base64Data);
-  const ext = mimeType === 'application/pdf' ? 'pdf' : 'jpg';
-  const fileName = 'TEMP_' + clientSessionId + '_P' + pageIndex + '.' + ext;
-  const blob = Utilities.newBlob(decoded, mimeType, fileName);
-  const file = tempFolder.createFile(blob);
-
-  const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
-  try {
-    appendRowObj_(SHEET_NAMES._UPLOAD_TEMP, {
-      client_session_id: clientSessionId,
-      owner_id: sess.owner_id,
-      batch_id: batchId,
-      page_index: String(pageIndex),
-      temp_file_id: file.getId(),
-      mime_type: mimeType,
-      size_bytes: String(decoded.length),
-      status: 'UPLOADED',
-      created_at: nowIso_(),
-    });
-  } finally {
-    lock.releaseLock();
-  }
-
-  return { ok: true, temp_file_id: file.getId(), page_index: pageIndex, size_bytes: decoded.length };
+  return { class_id: clsNorm, pending_count: pending.length, pending_exams: pending, tree: tree, results: results, open_exams: openExams };
 }
 
-/**
- * Hoàn tất nộp bài:
- * - Nhận 1 tệp PDF đã ghép trên thiết bị (hoặc danh sách trang đã tải tạm).
- * - Dùng LockService.getScriptLock() kiểm tra chống nộp trùng theo client_session_id.
- * - Chỉ báo "Đã nộp" sau khi xác nhận ID tệp đã lưu thành công trong vùng AI đọc.
- */
+function apiStudentHome(token) {
+  const s = verifySession_(token, 'STUDENT');
+  return Object.assign({ ok: true, student: { owner_id: s.owner_id, display_name: s.display_name, class_id: s.class_id, grade: s.grade, profile_type: s.profile_type } }, buildStudentHomeData_(s.class_id, s.owner_id));
+}
+
 function apiStudentFinalizeSubmission(token, payload) {
   const sess = verifySession_(token, 'STUDENT');
   const batchId = String(payload.batch_id || '').trim();
   const clientSessionId = String(payload.client_session_id || '').trim();
   const pageCount = Number(payload.page_count || 1);
-  const mergedPdfBase64 = payload.merged_pdf_base64 ? String(payload.merged_pdf_base64) : '';
-
-  if (!batchId || !clientSessionId) {
-    return { ok: false, error: 'Thiếu mã đợt hoặc mã phiên nộp bài.' };
-  }
+  if (!batchId || !clientSessionId) return { ok: false, error: 'Thiếu mã đợt hoặc phiên nộp.' };
 
   const batch = readTable_(SHEET_NAMES.DOT_THI).find((b) => b.batch_id === batchId);
-  if (!batch || batch.state !== 'OPEN') {
-    return { ok: false, error: 'Đợt thi hiện không mở nhận bài.' };
+  if (!batch || batch.class_id.toUpperCase() !== sess.class_id.toUpperCase() || batch.state !== 'OPEN') {
+    return { ok: false, error: 'Đợt kiểm tra không mở hoặc không thuộc lớp của em.' };
   }
+
+  const existing = readTable_(SHEET_NAMES.BAI_NOP).find((s) => s.owner_id === sess.owner_id && s.client_session_id === clientSessionId);
+  if (existing) return { ok: true, duplicate_prevented: true, submission: existing };
 
   const props = PropertiesService.getScriptProperties();
-  const aiInputFolder = DriveApp.getFolderById(batch.input_folder_id || props.getProperty('AI_INPUT_FOLDER_ID'));
+  const aiInputFolder = DriveApp.getFolderById(props.getProperty('AI_INPUT_FOLDER_ID'));
+  const prior = readTable_(SHEET_NAMES.BAI_NOP).filter((s) => s.owner_id === sess.owner_id && s.batch_id === batchId).length;
+  if (prior > 0 && batch.allow_resubmit === 'false') return { ok: false, error: 'Giáo viên đã khóa chức năng nộp lại.' };
 
-  // Kiểm tra nhanh nếu phiên này đã hoàn tất trước đó
-  const existingSub = readTable_(SHEET_NAMES.BAI_NOP).find(
-    (s) => s.client_session_id === clientSessionId && s.owner_id === sess.owner_id && s.state === 'SUBMITTED'
-  );
-  if (existingSub) {
-    return { ok: true, duplicate_prevented: true, submission: existingSub };
-  }
+  const versionNo = prior + 1;
+  const subId = randomCode_('SUB_', 10);
+  const safeOwner = sess.owner_id.replace(/[^A-Za-z0-9]/g, '');
+  // Quy ước tên tệp: 6B_CKI_L2_HS000125_V01.pdf (không có SĐT)
+  const fileName = batch.class_id + '_' + batch.term + '_L' + batch.round_no + '_' + safeOwner + '_V' + String(versionNo).padStart(2, '0') + '.pdf';
 
-  // Tạo tệp đầu vào hoàn chỉnh ngoài lock
-  let finalFileId = '';
-  let totalBytes = 0;
-  const submissionId = 'SUB_' + randomCode_('', 10);
-
-  if (mergedPdfBase64) {
-    const bytes = Utilities.base64Decode(mergedPdfBase64);
-    totalBytes = bytes.length;
-    const fileName = batchId + '__' + submissionId + '__V1__R0.pdf';
-    const file = aiInputFolder.createFile(Utilities.newBlob(bytes, 'application/pdf', fileName));
-    finalFileId = file.getId();
+  let fileId = '';
+  let sizeBytes = 0;
+  if (payload.merged_pdf_base64) {
+    const bytes = Utilities.base64Decode(String(payload.merged_pdf_base64));
+    sizeBytes = bytes.length;
+    const f = aiInputFolder.createFile(Utilities.newBlob(bytes, 'application/pdf', fileName));
+    fileId = f.getId();
   } else {
-    const tempPages = readTable_(SHEET_NAMES._UPLOAD_TEMP)
-      .filter((u) => u.client_session_id === clientSessionId && u.owner_id === sess.owner_id && u.status === 'UPLOADED')
-      .sort((a, b) => Number(a.page_index) - Number(b.page_index));
-    if (tempPages.length === 0) {
-      return { ok: false, error: 'Chưa có trang bài làm nào được tải lên thành công.' };
-    }
-    const targetSubFolder = getOrCreateChildFolder_(aiInputFolder, batchId + '__' + submissionId);
-    tempPages.forEach((tp) => {
-      const f = DriveApp.getFileById(tp.temp_file_id);
-      f.makeCopy('P' + String(tp.page_index).padStart(2, '0') + '_' + submissionId + '.jpg', targetSubFolder);
-      totalBytes += Number(tp.size_bytes || 0);
-    });
-    finalFileId = targetSubFolder.getId();
+    return { ok: false, error: 'Thiếu tệp PDF bài làm đã ghép.' };
   }
 
-  // Khóa ngắn để ghi trạng thái chuẩn & chống trùng
   const lock = LockService.getScriptLock();
   lock.waitLock(10000);
   try {
-    const allSubs = readTable_(SHEET_NAMES.BAI_NOP);
-    const recheck = allSubs.find(
-      (s) => s.client_session_id === clientSessionId && s.owner_id === sess.owner_id && s.state === 'SUBMITTED'
-    );
-    if (recheck) {
-      return { ok: true, duplicate_prevented: true, submission: recheck };
-    }
-
-    const priorVersions = allSubs.filter((s) => s.owner_id === sess.owner_id && s.batch_id === batchId);
-    const versionNo = String(priorVersions.length + 1);
-    const receipt = 'BN-' + randomCode_('', 8);
-    const submittedAt = nowIso_();
-
-    const record = {
-      submission_id: submissionId,
-      owner_id: sess.owner_id,
-      batch_id: batchId,
-      version_no: versionNo,
-      input_file_id: finalFileId,
-      page_count: String(pageCount),
-      submitted_at: submittedAt,
-      receipt: receipt,
-      state: 'SUBMITTED',
-      client_session_id: clientSessionId,
-      file_size_bytes: String(totalBytes),
-      review_round: '0',
-      notes: '',
+    const recheck = readTable_(SHEET_NAMES.BAI_NOP).find((s) => s.owner_id === sess.owner_id && s.client_session_id === clientSessionId);
+    if (recheck) return { ok: true, duplicate_prevented: true, submission: recheck };
+    const rec = {
+      submission_id: subId, owner_id: sess.owner_id, batch_id: batchId, class_id: batch.class_id,
+      version_no: String(versionNo), review_round: '0', input_file_id: fileId, file_name: fileName,
+      page_count: String(pageCount), file_size_bytes: String(sizeBytes), receipt: randomCode_('BN-', 8),
+      client_session_id: clientSessionId, state: 'SUBMITTED', submitted_at: nowIso_(),
     };
-    appendRowObj_(SHEET_NAMES.BAI_NOP, record);
-
-    // Đẩy hàng đợi vào 2 bảng trung gian cho Gemini & Dot (chỉ có mã bài, mã đợt, ID tệp)
-    enqueueBridgeRow_(props.getProperty('GEMINI_SHEET_ID'), record);
-    enqueueBridgeRow_(props.getProperty('DOT_SHEET_ID'), record);
-
-    logAudit_('STUDENT', sess.owner_id, 'SUBMIT_OK', submissionId, 'batch=' + batchId + ',v=' + versionNo);
-    return { ok: true, submission: record, message: 'Đã nộp bài thành công!' };
+    appendRowObj_(SHEET_NAMES.BAI_NOP, rec);
+    enqueueBridgeRow_(props.getProperty('GEMINI_SHEET_ID'), rec);
+    enqueueBridgeRow_(props.getProperty('DOT_SHEET_ID'), rec);
+    return { ok: true, submission: rec };
   } finally {
     lock.releaseLock();
   }
 }
 
-function enqueueBridgeRow_(bridgeSheetId, subRecord) {
-  if (!bridgeSheetId) return;
+function enqueueBridgeRow_(sheetId, rec) {
+  if (!sheetId) return;
   try {
-    const ss = SpreadsheetApp.openById(bridgeSheetId);
-    const sh = ss.getSheetByName('QUEUE');
-    if (!sh) return;
-    sh.appendRow([
-      safeText_(subRecord.submission_id),
-      safeText_(subRecord.batch_id),
-      safeText_(subRecord.version_no),
-      safeText_(subRecord.review_round),
-      safeText_(subRecord.input_file_id),
-      safeText_(subRecord.page_count),
-      safeText_(subRecord.submitted_at),
-      'READY',
-    ]);
-  } catch (err) {
-    logAudit_('SYSTEM', 'bridge', 'ENQUEUE_WARN', subRecord.submission_id, String(err));
-  }
+    const sh = SpreadsheetApp.openById(sheetId).getSheetByName('QUEUE');
+    if (sh) sh.appendRow([safeText_(rec.submission_id), safeText_(rec.owner_id), safeText_(rec.batch_id), safeText_(rec.version_no), safeText_(rec.review_round), safeText_(rec.input_file_id), safeText_(rec.page_count), safeText_(rec.submitted_at), 'READY']);
+  } catch (_) {}
 }
 
-/** Xem bài đã chấm qua máy chủ xác thực chủ + bản công bố (không mở public link) */
-function apiStudentViewGradedFile(token, publicationId) {
+function apiStudentViewResult(token, publicationId) {
   const sess = verifySession_(token, 'STUDENT');
   const pub = readTable_(SHEET_NAMES.CONG_BO).find((p) => p.publication_id === publicationId && p.state === 'PUBLISHED');
-  if (!pub) return { ok: false, error: 'Chưa có bản công bố hợp lệ.' };
-
-  const sub = readTable_(SHEET_NAMES.BAI_NOP).find((s) => s.submission_id === pub.submission_id);
-  if (!sub || sub.owner_id !== sess.owner_id) {
+  if (!pub) return { ok: false, error: 'Không tìm thấy kết quả đã công bố.' };
+  if (pub.owner_id !== sess.owner_id) {
     logAudit_('STUDENT', sess.owner_id, 'CROSS_VIEW_BLOCKED', publicationId, '');
-    return { ok: false, error: 'FORBIDDEN: Bạn không có quyền xem bài làm của người khác.' };
+    return { ok: false, error: 'FORBIDDEN: Em không có quyền xem bài làm của học sinh khác.' };
   }
-
-  if (!pub.chosen_file_id) {
-    return { ok: false, error: 'Bản công bố này chưa có tệp bài đã chấm đính kèm.' };
-  }
-
-  try {
-    const file = DriveApp.getFileById(pub.chosen_file_id);
-    const blob = file.getBlob();
-    const bytes = blob.getBytes();
-    if (bytes.length > 8 * 1024 * 1024) {
-      return { ok: false, error: 'Tệp quá lớn để tải một lần (>8MB). Hãy nhờ thầy chia nhỏ trang.' };
-    }
-    return {
-      ok: true,
-      file_name: file.getName(),
-      mime_type: blob.getContentType(),
-      base64: Utilities.base64Encode(bytes),
-    };
-  } catch (err) {
-    return { ok: false, error: 'Không đọc được tệp bài đã chấm: ' + err };
-  }
+  const b = readTable_(SHEET_NAMES.DOT_THI).find((x) => x.batch_id === pub.batch_id);
+  const sub = readTable_(SHEET_NAMES.BAI_NOP).find((x) => x.submission_id === pub.submission_id);
+  return {
+    ok: true,
+    result: {
+      publication_id: pub.publication_id, batch_title: b ? b.display_title : pub.batch_id,
+      score: pub.score, max_score: pub.max_score, teacher_comment: pub.teacher_comment,
+      submitted_at: sub ? sub.submitted_at : '', published_at: pub.published_at,
+      chosen_file_id: pub.chosen_file_id, allow_download: b ? b.allow_download !== 'false' : false,
+      preview_url: pub.chosen_file_id ? 'https://drive.google.com/file/d/' + pub.chosen_file_id + '/preview' : '',
+    },
+  };
 }
 
-/** Học sinh gửi yêu cầu chấm lại (giữ nguyên bài & điểm cũ, tăng review_round) */
 function apiStudentRequestReview(token, payload) {
   const sess = verifySession_(token, 'STUDENT');
-  const publicationId = String(payload.publication_id || '').trim();
-  const question = String(payload.question || '').trim();
-  const page = String(payload.page || '').trim();
-  const reason = String(payload.reason || '').trim();
-
-  if (!publicationId || !reason) {
-    return { ok: false, error: 'Vui lòng nêu rõ lý do yêu cầu chấm lại.' };
-  }
-
-  const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
-  try {
-    const pub = readTable_(SHEET_NAMES.CONG_BO).find((p) => p.publication_id === publicationId);
-    if (!pub) return { ok: false, error: 'Không tìm thấy bản công bố.' };
-    const sub = readTable_(SHEET_NAMES.BAI_NOP).find((s) => s.submission_id === pub.submission_id);
-    if (!sub || sub.owner_id !== sess.owner_id) {
-      return { ok: false, error: 'FORBIDDEN: Không thể yêu cầu chấm lại bài của người khác.' };
-    }
-
-    const nextRound = String((parseInt(sub.review_round || '0', 10) || 0) + 1);
-    const reqId = 'CL_' + randomCode_('', 8);
-    appendRowObj_(SHEET_NAMES.CHAM_LAI, {
-      request_id: reqId,
-      publication_id: publicationId,
-      submission_id: sub.submission_id,
-      batch_id: sub.batch_id,
-      owner_id: sess.owner_id,
-      review_round: nextRound,
-      question: question,
-      page: page,
-      reason: reason,
-      status: 'PENDING',
-      teacher_reply: '',
-      created_at: nowIso_(),
-      updated_at: nowIso_(),
-    });
-
-    // Giữ nguyên bản công bố cũ, chỉ đánh dấu vòng chấm mới cho bản nộp
-    updateRowObj_(SHEET_NAMES.BAI_NOP, sub._row, { review_round: nextRound });
-
-    // Đẩy vào hàng đợi 2 AI với review_round mới
-    const props = PropertiesService.getScriptProperties();
-    const updatedSub = Object.assign({}, sub, { review_round: nextRound });
-    enqueueBridgeRow_(props.getProperty('GEMINI_SHEET_ID'), updatedSub);
-    enqueueBridgeRow_(props.getProperty('DOT_SHEET_ID'), updatedSub);
-
-    logAudit_('STUDENT', sess.owner_id, 'REQUEST_REVIEW', reqId, 'round=' + nextRound);
-    return { ok: true, request_id: reqId, review_round: nextRound, message: 'Đã gửi yêu cầu chấm lại. Điểm cũ vẫn được giữ nguyên trong lúc chờ đối chiếu mới.' };
-  } finally {
-    lock.releaseLock();
-  }
-}
-
-// ============================================================================
-// 8. NHẬP KẾT QUẢ 2 AI (CSV/JSON HOẶC 2 BẢNG SHEETS TRUNG GIAN) & ĐỐI CHIẾU
-// ============================================================================
-
-function ingestAiResultsInternal_() {
-  const props = PropertiesService.getScriptProperties();
-  let imported = 0;
-
-  // Nguồn xác định hoàn toàn từ ID tệp/vùng đầu ra đã cấu hình
-  imported += readBridgeOutputSheet_(props.getProperty('GEMINI_SHEET_ID'), 'GEMINI');
-  imported += readBridgeOutputSheet_(props.getProperty('DOT_SHEET_ID'), 'DOT');
-  imported += readCsvJsonFromFolder_(props.getProperty('GEMINI_OUT_FOLDER_ID'), 'GEMINI');
-  imported += readCsvJsonFromFolder_(props.getProperty('DOT_OUT_FOLDER_ID'), 'DOT');
-
-  setSyncState_('ai_output_dirty', 'false');
-  return { ok: true, imported: imported };
-}
-
-function readBridgeOutputSheet_(sheetId, source) {
-  if (!sheetId) return 0;
-  try {
-    const ss = SpreadsheetApp.openById(sheetId);
-    const sh = ss.getSheetByName('OUTPUT');
-    if (!sh || sh.getLastRow() < 2) return 0;
-    const values = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getDisplayValues();
-    const headers = values[0].map((h) => h.trim().toLowerCase());
-    let count = 0;
-    for (let r = 1; r < values.length; r++) {
-      const obj = {};
-      headers.forEach((h, i) => { obj[h] = values[r][i]; });
-      if (upsertKqNguon_(source, obj, 'SHEET:' + sheetId + '#R' + (r + 1))) count++;
-    }
-    return count;
-  } catch (err) {
-    logAudit_('SYSTEM', source, 'BRIDGE_READ_ERR', sheetId, String(err));
-    return 0;
-  }
-}
-
-function readCsvJsonFromFolder_(folderId, source) {
-  if (!folderId) return 0;
-  let count = 0;
-  try {
-    const folder = DriveApp.getFolderById(folderId);
-    const files = folder.getFiles();
-    while (files.hasNext()) {
-      const f = files.next();
-      const name = f.getName().toLowerCase();
-      if (!name.endsWith('.csv') && !name.endsWith('.json')) continue;
-      const text = f.getBlob().getDataAsString('UTF-8');
-      if (name.endsWith('.json')) {
-        const parsed = JSON.parse(text);
-        const list = Array.isArray(parsed) ? parsed : [parsed];
-        list.forEach((item) => {
-          if (upsertKqNguon_(source, item, 'JSON:' + f.getId())) count++;
-        });
-      } else {
-        const csvRows = Utilities.parseCsv(text);
-        if (csvRows.length < 2) continue;
-        const headers = csvRows[0].map((h) => h.trim().toLowerCase());
-        for (let r = 1; r < csvRows.length; r++) {
-          const obj = {};
-          headers.forEach((h, i) => { obj[h] = csvRows[r][i]; });
-          if (upsertKqNguon_(source, obj, 'CSV:' + f.getId())) count++;
-        }
-      }
-    }
-  } catch (err) {
-    logAudit_('SYSTEM', source, 'FOLDER_READ_ERR', folderId, String(err));
-  }
-  return count;
-}
-
-function upsertKqNguon_(source, item, rawRef) {
-  const submissionId = String(item.submission_id || '').trim();
-  const batchId = String(item.batch_id || '').trim();
-  const versionNo = String(item.version_no || '1').trim();
-  const reviewRound = String(item.review_round || '0').trim();
-  if (!submissionId || !batchId) return false;
-
-  const existingRows = readTable_(SHEET_NAMES.KQ_NGUON);
-  const found = existingRows.find(
-    (k) => k.submission_id === submissionId &&
-           k.batch_id === batchId &&
-           k.version_no === versionNo &&
-           k.review_round === reviewRound &&
-           k.source === source
-  );
-
-  const scoreVal = item.score === '' || item.score === null || item.score === undefined ? '' : String(item.score).trim();
-  const stateVal = String(item.state || 'REVIEW').trim().toUpperCase();
-  const needsReview = String(item.needs_review || 'false').trim().toLowerCase() === 'true' ? 'true' : 'false';
-  const fileId = extractDriveId_(item.result_file_id || item.file_id || '');
-
-  const rec = {
-    submission_id: submissionId,
-    batch_id: batchId,
-    version_no: versionNo,
-    review_round: reviewRound,
-    source: source,
-    score: scoreVal,
-    max_score: String(item.max_score || '10').trim(),
-    file_id: fileId,
-    file_revision: String(item.file_revision || '1'),
-    state: stateVal,
-    needs_review: needsReview,
-    imported_at: nowIso_(),
-    raw_ref: rawRef || '',
-  };
-
-  if (found) {
-    if (found.score === rec.score && found.state === rec.state && found.file_id === rec.file_id && found.needs_review === rec.needs_review) {
-      return false; // Không đổi
-    }
-    updateRowObj_(SHEET_NAMES.KQ_NGUON, found._row, rec);
-  } else {
-    appendRowObj_(SHEET_NAMES.KQ_NGUON, rec);
-  }
-  return true;
-}
-
-/**
- * Đối chiếu kết quả 2 nguồn (Gemini & Dot) theo đúng quy tắc Mục 6:
- * - Ô trống != 0; 8,5 == 8.50 trên cùng thang.
- * - Không lấy trung bình, không tự chọn điểm cao hơn, không đếm 1 nguồn 2 lần.
- * - Tự công bố bài luyện tập; bài quan trọng đưa duyệt hoặc cảnh báo Cần xử lý.
- */
-function reconcileAllInternal_() {
-  const props = PropertiesService.getScriptProperties();
-  const preferred = props.getProperty('PREFERRED_RESULT_SOURCE') || 'GEMINI';
-
-  const subs = readTable_(SHEET_NAMES.BAI_NOP);
-  const batches = readTable_(SHEET_NAMES.DOT_THI);
-  const kqs = readTable_(SHEET_NAMES.KQ_NGUON);
-  const pubs = readTable_(SHEET_NAMES.CONG_BO);
-  const alerts = readTable_(SHEET_NAMES.CAN_XU_LY);
-
-  let published = 0;
-  let alertsCreated = 0;
-
-  subs.forEach((sub) => {
-    const batch = batches.find((b) => b.batch_id === sub.batch_id);
-    if (!batch) return;
-    const relevant = kqs.filter(
-      (k) => k.submission_id === sub.submission_id &&
-             k.batch_id === sub.batch_id &&
-             k.version_no === sub.version_no &&
-             k.review_round === sub.review_round
-    );
-    if (relevant.length === 0) return;
-
-    const bySource = {};
-    relevant.forEach((k) => { bySource[k.source] = k; });
-    const sources = Object.keys(bySource);
-
-    // Kiểm tra nếu có bất kỳ bản nào cần REVIEW hoặc thiếu tệp
-    const hasReviewFlag = sources.some((src) => bySource[src].state !== 'FINAL' || bySource[src].needs_review === 'true');
-    if (hasReviewFlag) {
-      alertsCreated += ensureAlert_(alerts, sub, 'KET_QUA_TAM_HOAC_CAN_XEM', sources.map((s) => s + ':' + bySource[s].score + '(' + bySource[s].state + ')').join('; '));
-      return;
-    }
-
-    if (sources.length < 2) return; // Mới nhận 1/2 kết quả -> giữ chờ
-
-    const s1 = bySource[sources[0]];
-    const s2 = bySource[sources[1]];
-    const n1 = parseScore_(s1.score);
-    const n2 = parseScore_(s2.score);
-    const m1 = parseScore_(s1.max_score);
-    const m2 = parseScore_(s2.max_score);
-
-    if (n1 === null || n2 === null) {
-      alertsCreated += ensureAlert_(alerts, sub, 'DIEM_TRONG_HOAC_LOI_DINH_DANG', sources[0] + ':' + s1.score + ' | ' + sources[1] + ':' + s2.score);
-      return;
-    }
-    if (!scoresEqual_(m1, m2)) {
-      alertsCreated += ensureAlert_(alerts, sub, 'KHAC_THANG_DIEM', sources[0] + ':/' + s1.max_score + ' | ' + sources[1] + ':/' + s2.max_score);
-      return;
-    }
-    if (!scoresEqual_(n1, n2)) {
-      alertsCreated += ensureAlert_(alerts, sub, 'LECH_DIEM_2_NGUON', sources[0] + ':' + s1.score + ' | ' + sources[1] + ':' + s2.score);
-      return;
-    }
-
-    // Đã khớp 2/2 nguồn cùng thang, cùng vòng
-    const existingPub = pubs.find(
-      (p) => p.submission_id === sub.submission_id &&
-             p.version_no === sub.version_no &&
-             p.review_round === sub.review_round
-    );
-    if (existingPub) return;
-
-    const chosen = bySource[preferred] || s1;
-    const alt = chosen.source === s1.source ? s2 : s1;
-    const isImportant = batch.exam_type === 'IMPORTANT' || batch.require_teacher_publish === 'true' || Number(sub.review_round) > 0;
-
-    if (isImportant) {
-      alertsCreated += ensureAlert_(alerts, sub, 'KHOP_2_2_CHO_GIAO_VIEN_DUYET', chosen.source + ':' + chosen.score + ' == ' + alt.source + ':' + alt.score);
-      return;
-    }
-
-    appendRowObj_(SHEET_NAMES.CONG_BO, {
-      publication_id: 'PUB_' + randomCode_('', 8),
-      submission_id: sub.submission_id,
-      version_no: sub.version_no,
-      review_round: sub.review_round,
-      score: String(n1),
-      max_score: String(m1),
-      chosen_file_id: chosen.file_id,
-      chosen_source: chosen.source,
-      published_at: nowIso_(),
-      state: 'PUBLISHED',
-      published_by: 'AUTO_MATCH_2_2',
-      alt_file_id: alt.file_id,
-      alt_source: alt.source,
-    });
-    published++;
+  const pub = readTable_(SHEET_NAMES.CONG_BO).find((p) => p.publication_id === payload.publication_id);
+  if (!pub || pub.owner_id !== sess.owner_id) return { ok: false, error: 'FORBIDDEN: Không thể yêu cầu chấm lại bài của người khác.' };
+  const dup = readTable_(SHEET_NAMES.CHAM_LAI).find((r) => r.submission_id === pub.submission_id && (r.status === 'PENDING' || r.status === 'IN_PROGRESS'));
+  if (dup) return { ok: false, error: 'Bài này đang có yêu cầu chấm lại chờ xử lý.' };
+  const sub = readTable_(SHEET_NAMES.BAI_NOP).find((s) => s.submission_id === pub.submission_id);
+  const nextRound = String((parseInt(sub.review_round || '0', 10) || 0) + 1);
+  const reqId = randomCode_('CL_', 8);
+  appendRowObj_(SHEET_NAMES.CHAM_LAI, {
+    request_id: reqId, publication_id: pub.publication_id, submission_id: sub.submission_id,
+    batch_id: sub.batch_id, owner_id: sess.owner_id, review_round: nextRound,
+    question: payload.question || '', page: payload.page || '', content: payload.content || '',
+    reason: payload.reason || '', old_score: pub.score, new_score: '', status: 'PENDING',
+    teacher_reply: '', created_at: nowIso_(), updated_at: nowIso_(),
   });
-
-  return { ok: true, published: published, alerts: alertsCreated };
+  updateRowObj_(SHEET_NAMES.BAI_NOP, sub._row, { review_round: nextRound });
+  ensureAlert_(readTable_(SHEET_NAMES.CAN_XU_LY), 'REGRADE_REQUEST', reqId, 'YEU_CAU_CHAM_LAI', payload.reason || '', sub.batch_id, sub.submission_id, sub.version_no, nextRound, {});
+  return { ok: true, request_id: reqId, review_round: nextRound };
 }
 
-function ensureAlert_(alertsTable, sub, reason, sourceRefs) {
-  const exists = alertsTable.find(
-    (a) => a.submission_id === sub.submission_id &&
-           a.version_no === sub.version_no &&
-           a.review_round === sub.review_round &&
-           a.reason === reason &&
-           a.status === 'OPEN'
-  );
-  if (exists) return 0;
+// ============================================================================
+// 7. NHẬP KẾT QUẢ AI, ĐỐI CHIẾU & QUẢN TRỊ GIÁO VIÊN V2.0
+// ============================================================================
+
+function ensureAlert_(alerts, alertType, targetId, reason, refs, batchId, subId, verNo, roundNo, payload) {
+  if (alerts.some((a) => a.alert_type === alertType && a.target_id === targetId && a.reason === reason && a.status === 'OPEN')) return 0;
   appendRowObj_(SHEET_NAMES.CAN_XU_LY, {
-    alert_id: 'AL_' + randomCode_('', 8),
-    submission_id: sub.submission_id,
-    batch_id: sub.batch_id,
-    version_no: sub.version_no,
-    review_round: sub.review_round,
-    reason: reason,
-    source_refs: sourceRefs,
-    status: 'OPEN',
-    resolution_note: '',
-    updated_at: nowIso_(),
+    alert_id: randomCode_('AL_', 8), alert_type: alertType, target_id: targetId,
+    batch_id: batchId || '', submission_id: subId || '', version_no: String(verNo || '1'),
+    review_round: String(roundNo || '0'), reason: reason, source_refs: refs || '',
+    payload_json: JSON.stringify(payload || {}), status: 'OPEN', resolution_note: '', updated_at: nowIso_(),
   });
   return 1;
 }
 
-// ============================================================================
-// 9. API GIÁO VIÊN: TỔNG QUAN, DUYỆT, NHẬP KẾT QUẢ THỦ CÔNG, QUẢN LÝ PIN
-// ============================================================================
+function ingestAiResultsInternal_() {
+  const props = PropertiesService.getScriptProperties();
+  let imported = 0;
+  imported += readBridgeOutput_(props.getProperty('GEMINI_SHEET_ID'), 'GEMINI');
+  imported += readBridgeOutput_(props.getProperty('DOT_SHEET_ID'), 'DOT');
+  return { ok: true, imported: imported };
+}
+
+function readBridgeOutput_(sheetId, source) {
+  if (!sheetId) return 0;
+  try {
+    const sh = SpreadsheetApp.openById(sheetId).getSheetByName('OUTPUT');
+    if (!sh || sh.getLastRow() < 2) return 0;
+    const vals = sh.getRange(1, 1, sh.getLastRow(), sh.getLastColumn()).getDisplayValues();
+    const headers = vals[0].map((h) => h.trim().toLowerCase());
+    let cnt = 0;
+    for (let r = 1; r < vals.length; r++) {
+      const obj = {}; headers.forEach((h, i) => { obj[h] = vals[r][i]; });
+      if (upsertKqNguon_(source, obj, 'SHEET:' + sheetId)) cnt++;
+    }
+    return cnt;
+  } catch (_) { return 0; }
+}
+
+function upsertKqNguon_(source, obj, rawRef) {
+  const subId = String(obj.submission_id || '').trim();
+  const batchId = String(obj.batch_id || '').trim();
+  const verNo = String(obj.version_no || '1').trim();
+  const roundNo = String(obj.review_round || '0').trim();
+  if (!subId || !batchId) return false;
+  const rows = readTable_(SHEET_NAMES.KQ_NGUON);
+  const f = rows.find((k) => k.submission_id === subId && k.batch_id === batchId && k.version_no === verNo && k.review_round === roundNo && k.source.toUpperCase() === source);
+  const rec = {
+    submission_id: subId, student_id: String(obj.student_id || ''), batch_id: batchId, version_no: verNo,
+    review_round: roundNo, source: source, score: String(obj.score === undefined ? '' : obj.score).trim(),
+    max_score: String(obj.max_score || '10').trim(), result_file_id: extractDriveId_(obj.result_file_id || ''),
+    graded_at: String(obj.graded_at || nowIso_()), status: String(obj.status || obj.state || 'REVIEW').toUpperCase(),
+    needs_review: String(obj.needs_review || 'false').toLowerCase() === 'true' ? 'true' : 'false',
+    raw_ref: rawRef || '', imported_at: nowIso_(),
+  };
+  if (f) { updateRowObj_(SHEET_NAMES.KQ_NGUON, f._row, rec); return true; }
+  appendRowObj_(SHEET_NAMES.KQ_NGUON, rec); return true;
+}
+
+function reconcileAllInternal_() {
+  const preferred = PropertiesService.getScriptProperties().getProperty('PREFERRED_RESULT_SOURCE') || 'GEMINI';
+  const subs = readTable_(SHEET_NAMES.BAI_NOP);
+  const batches = readTable_(SHEET_NAMES.DOT_THI);
+  const kqs = readTable_(SHEET_NAMES.KQ_NGUON);
+  const pubs = readTable_(SHEET_NAMES.CONG_BO);
+  const alerts = readTable_(SHEET_NAMES.CAN_XU_LY);
+  let published = 0, alertsCnt = 0;
+
+  subs.forEach((sub) => {
+    const batch = batches.find((b) => b.batch_id === sub.batch_id);
+    if (!batch) return;
+    const rel = kqs.filter((k) => k.submission_id === sub.submission_id && k.batch_id === sub.batch_id && k.version_no === sub.version_no && k.review_round === sub.review_round);
+    if (!rel.length) return;
+    const bySrc = {}; rel.forEach((k) => { bySrc[k.source.toUpperCase()] = k; });
+    const srcs = Object.keys(bySrc);
+    if (srcs.some((s) => bySrc[s].status !== 'FINAL' || bySrc[s].needs_review === 'true')) {
+      alertsCnt += ensureAlert_(alerts, 'AI_RECONCILE', sub.submission_id, 'KET_QUA_LOI_HOAC_CAN_XEM', srcs.map((s) => s + ':' + bySrc[s].score).join(' | '), sub.batch_id, sub.submission_id, sub.version_no, sub.review_round, { sources: bySrc });
+      return;
+    }
+    if (srcs.length < 2) return;
+    const s1 = bySrc[srcs[0]], s2 = bySrc[srcs[1]];
+    const n1 = parseScore_(s1.score), n2 = parseScore_(s2.score);
+    if (n1 === null || n2 === null || !scoresEqual_(parseScore_(s1.max_score), parseScore_(s2.max_score)) || !scoresEqual_(n1, n2)) {
+      alertsCnt += ensureAlert_(alerts, 'AI_RECONCILE', sub.submission_id, 'LECH_DIEM_2_NGUON', s1.source + ':' + s1.score + ' | ' + s2.source + ':' + s2.score, sub.batch_id, sub.submission_id, sub.version_no, sub.review_round, { sources: bySrc });
+      return;
+    }
+    if (pubs.some((p) => p.submission_id === sub.submission_id && p.version_no === sub.version_no && p.review_round === sub.review_round)) return;
+    if (batch.require_teacher_publish === 'true' || Number(sub.review_round) > 0) {
+      alertsCnt += ensureAlert_(alerts, 'AI_RECONCILE', sub.submission_id, 'KHOP_2_2_CHO_GV_DUYET', s1.score, sub.batch_id, sub.submission_id, sub.version_no, sub.review_round, { sources: bySrc });
+      return;
+    }
+    const chosen = bySrc[preferred] || s1;
+    const alt = chosen.source === s1.source ? s2 : s1;
+    pubs.forEach((p) => { if (p.submission_id === sub.submission_id && p.is_latest === 'true') updateRowObj_(SHEET_NAMES.CONG_BO, p._row, { is_latest: 'false' }); });
+    appendRowObj_(SHEET_NAMES.CONG_BO, {
+      publication_id: randomCode_('PUB_', 8), submission_id: sub.submission_id, owner_id: sub.owner_id,
+      batch_id: sub.batch_id, version_no: sub.version_no, review_round: sub.review_round,
+      score: String(n1), max_score: String(parseScore_(s1.max_score) || 10),
+      chosen_file_id: chosen.result_file_id, chosen_source: chosen.source,
+      alt_file_id: alt.result_file_id, alt_source: alt.source,
+      teacher_comment: '', published_at: nowIso_(), published_by: 'AUTO_MATCH_2_2',
+      state: 'PUBLISHED', is_latest: 'true',
+    });
+    published++;
+  });
+  return { ok: true, published: published, alerts: alertsCnt };
+}
 
 function apiTeacherGetDashboard(token) {
   verifySession_(token, 'TEACHER');
+  const classes = readTable_(SHEET_NAMES.LOP_HOC);
   const students = readTable_(SHEET_NAMES.HOC_SINH);
   const batches = readTable_(SHEET_NAMES.DOT_THI);
   const subs = readTable_(SHEET_NAMES.BAI_NOP);
   const kqs = readTable_(SHEET_NAMES.KQ_NGUON);
   const pubs = readTable_(SHEET_NAMES.CONG_BO);
-  const alerts = readTable_(SHEET_NAMES.CAN_XU_LY);
+  const alerts = readTable_(SHEET_NAMES.CAN_XU_LY).filter((a) => a.status === 'OPEN');
   const reviews = readTable_(SHEET_NAMES.CHAM_LAI);
 
-  const totalBytes = subs.reduce((acc, s) => acc + (Number(s.file_size_bytes || 0) || 0), 0);
-  const estMb = Math.round((totalBytes / (1024 * 1024)) * 100) / 100;
-  const props = PropertiesService.getScriptProperties();
+  const subPairs = {};
+  const submissions = subs.map((s) => {
+    subPairs[s.batch_id + '|' + s.owner_id] = true;
+    const stu = students.find((x) => x.owner_id === s.owner_id) || {};
+    const myKqs = kqs.filter((k) => k.submission_id === s.submission_id && k.version_no === s.version_no && k.review_round === s.review_round);
+    const pub = pubs.find((p) => p.submission_id === s.submission_id && p.is_latest === 'true' && p.state === 'PUBLISHED');
+    return Object.assign({}, s, {
+      student_name: stu.display_name || s.owner_id,
+      gemini: myKqs.find((k) => k.source.toUpperCase() === 'GEMINI') || null,
+      dot: myKqs.find((k) => k.source.toUpperCase() === 'DOT') || null,
+      published: pub || null,
+      status_label: pub ? 'Đã trả bài' : myKqs.length ? 'Đang chấm' : 'Đã nộp',
+    });
+  });
+
+  let unsubCount = 0;
+  batches.forEach((b) => {
+    if (b.state !== 'OPEN') return;
+    students.forEach((st) => {
+      if (st.class_id.toUpperCase() === b.class_id.toUpperCase() && !subPairs[b.batch_id + '|' + st.owner_id]) unsubCount++;
+    });
+  });
 
   return {
     ok: true,
     stats: {
-      students_total: students.length,
-      students_official: students.filter((s) => s.profile_type === 'OFFICIAL').length,
-      students_temp: students.filter((s) => s.profile_type === 'TEMP').length,
-      students_pending_phone: students.filter((s) => s.status === 'PENDING_PHONE').length,
-      batches_open: batches.filter((b) => b.state === 'OPEN').length,
-      submissions_total: subs.length,
-      published_total: pubs.filter((p) => p.state === 'PUBLISHED').length,
-      alerts_open: alerts.filter((a) => a.status === 'OPEN').length,
-      reviews_pending: reviews.filter((r) => r.status === 'PENDING').length,
-      storage_est_mb: estMb,
-      storage_warning: estMb >= STORAGE_QUOTA_WARN_MB,
+      total_classes: classes.length, total_students: students.length,
+      open_batches: batches.filter((b) => b.state === 'OPEN').length,
+      submitted_count: subs.length, unsubmitted_count: unsubCount,
+      pending_grading_count: submissions.filter((x) => x.status_label !== 'Đã trả bài').length,
+      published_count: pubs.filter((p) => p.is_latest === 'true' && p.state === 'PUBLISHED').length,
+      mismatch_count: alerts.filter((a) => a.reason === 'LECH_DIEM_2_NGUON').length,
+      regrade_pending_count: reviews.filter((r) => r.status === 'PENDING' || r.status === 'IN_PROGRESS').length,
+      last_sync_at: getConfig_('last_catalog_sync_at', ''),
     },
-    last_trigger_run: getSyncState_('last_trigger_run'),
-    config_ids: {
-      spreadsheet_id: props.getProperty('SPREADSHEET_ID') || '',
-      root_folder_id: props.getProperty('ROOT_FOLDER_ID') || '',
-      gemini_sheet_id: props.getProperty('GEMINI_SHEET_ID') || '',
-      dot_sheet_id: props.getProperty('DOT_SHEET_ID') || '',
-      gemini_out_folder_id: props.getProperty('GEMINI_OUT_FOLDER_ID') || '',
-      dot_out_folder_id: props.getProperty('DOT_OUT_FOLDER_ID') || '',
-    },
-    batches: batches,
-    submissions: subs.slice(-100).reverse().map((s) => {
-      const stu = students.find((x) => x.owner_id === s.owner_id) || {};
-      const myKqs = kqs.filter((k) => k.submission_id === s.submission_id && k.version_no === s.version_no && k.review_round === s.review_round);
-      const pub = pubs.find((p) => p.submission_id === s.submission_id && p.version_no === s.version_no && p.review_round === s.review_round && p.state === 'PUBLISHED');
-      return Object.assign({}, s, {
-        student_name: stu.display_name || s.owner_id,
-        class_id: stu.class_id || '',
-        profile_type: stu.profile_type || '',
-        kq_sources: myKqs,
-        published_score: pub ? pub.score : '',
-        publication_id: pub ? pub.publication_id : '',
-      });
-    }),
-    alerts: alerts.filter((a) => a.status === 'OPEN'),
-    reviews: reviews.filter((r) => r.status === 'PENDING'),
-    students: students,
+    classes: classes, students: students, batches: batches, submissions: submissions,
+    alerts: alerts, reviews: reviews,
+    config: { root_folder_id: ROOT_FOLDER_ID, catalog_spreadsheet_id: CATALOG_SPREADSHEET_ID, catalog_tab: CATALOG_TAB },
   };
 }
 
-/** Nút Giáo viên nhập kết quả thủ công khi AI chưa tự ghi được */
-function apiTeacherManualGrade(token, payload) {
+function apiTeacherSyncCatalog(token) {
   verifySession_(token, 'TEACHER');
-  const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
-  try {
-    const source = String(payload.source || 'TEACHER').toUpperCase();
-    const ok = upsertKqNguon_(source, {
-      submission_id: payload.submission_id,
-      batch_id: payload.batch_id,
-      version_no: payload.version_no || '1',
-      review_round: payload.review_round || '0',
-      score: payload.score,
-      max_score: payload.max_score || '10',
-      result_file_id: payload.result_file_id || '',
-      state: payload.state || 'FINAL',
-      needs_review: payload.needs_review ? 'true' : 'false',
-    }, 'TEACHER_MANUAL');
-
-    const recRes = reconcileAllInternal_();
-    return { ok: true, updated: ok, reconcile: recRes };
-  } finally {
-    lock.releaseLock();
-  }
+  const res = syncCatalogFromSourceSheetInternal_(true);
+  const ai = ingestAiResultsInternal_();
+  const rec = reconcileAllInternal_();
+  return { ok: true, catalog: res, ai: ai, reconcile: rec };
 }
 
-/** Giáo viên duyệt công bố điểm từ Cần xử lý (hoặc sau khi kiểm tra 2 bản cạnh nhau) */
-function apiTeacherPublishDecision(token, payload) {
+function apiTeacherCheckExamFiles(token, classId) {
   verifySession_(token, 'TEACHER');
-  const lock = LockService.getScriptLock();
-  lock.waitLock(5000);
-  try {
-    const submissionId = String(payload.submission_id || '').trim();
-    const versionNo = String(payload.version_no || '1').trim();
-    const reviewRound = String(payload.review_round || '0').trim();
-    const score = parseScore_(payload.score);
-    const maxScore = parseScore_(payload.max_score || '10');
-    const chosenFileId = extractDriveId_(payload.chosen_file_id || '');
-    const chosenSource = String(payload.chosen_source || 'TEACHER').trim();
-    const note = String(payload.resolution_note || '').trim();
-
-    if (!submissionId || score === null || maxScore === null) {
-      return { ok: false, error: 'Điểm hoặc mã bài không hợp lệ.' };
-    }
-
-    const pubs = readTable_(SHEET_NAMES.CONG_BO);
-    const existing = pubs.find((p) => p.submission_id === submissionId && p.version_no === versionNo && p.review_round === reviewRound);
-    const pubId = existing ? existing.publication_id : ('PUB_' + randomCode_('', 8));
-    const rec = {
-      publication_id: pubId,
-      submission_id: submissionId,
-      version_no: versionNo,
-      review_round: reviewRound,
-      score: String(score),
-      max_score: String(maxScore),
-      chosen_file_id: chosenFileId,
-      chosen_source: chosenSource,
-      published_at: nowIso_(),
-      state: 'PUBLISHED',
-      published_by: 'TEACHER_APPROVED',
-      alt_file_id: extractDriveId_(payload.alt_file_id || ''),
-      alt_source: String(payload.alt_source || ''),
-    };
-
-    if (existing) {
-      updateRowObj_(SHEET_NAMES.CONG_BO, existing._row, rec);
-    } else {
-      appendRowObj_(SHEET_NAMES.CONG_BO, rec);
-    }
-
-    // Đóng cảnh báo liên quan
-    readTable_(SHEET_NAMES.CAN_XU_LY).forEach((a) => {
-      if (a.submission_id === submissionId && a.version_no === versionNo && a.review_round === reviewRound && a.status === 'OPEN') {
-        updateRowObj_(SHEET_NAMES.CAN_XU_LY, a._row, { status: 'RESOLVED', resolution_note: note, updated_at: nowIso_() });
+  const batches = readTable_(SHEET_NAMES.DOT_THI).filter((b) => !classId || b.class_id.toUpperCase() === classId.toUpperCase());
+  let updated = 0;
+  batches.forEach((b) => {
+    try {
+      const folder = DriveApp.getFolderById(b.folder_id);
+      const files = folder.getFilesByType(MimeType.PDF);
+      let latest = null;
+      while (files.hasNext()) {
+        const f = files.next();
+        const nk = normKey_(f.getName());
+        if (/dap an|loi giai|huong dan cham/.test(nk)) {
+          if (nk.indexOf('de') !== -1) {
+            updateRowObj_(SHEET_NAMES.DOT_THI, b._row, { has_combined_answer: 'true', exam_release_confirmed: 'false', exam_file_id: f.getId(), exam_file_name: f.getName() });
+          }
+          continue;
+        }
+        if (!latest || f.getLastUpdated() > latest.getLastUpdated()) latest = f;
       }
-    });
-
-    logAudit_('TEACHER', 'TEACHER_ADMIN', 'PUBLISH_DECISION', pubId, 'score=' + score);
-    return { ok: true, publication_id: pubId };
-  } finally {
-    lock.releaseLock();
-  }
+      if (latest && latest.getId() !== b.exam_file_id) {
+        updateRowObj_(SHEET_NAMES.DOT_THI, b._row, { exam_file_id: latest.getId(), exam_file_name: latest.getName(), exam_file_revision: String(latest.getLastUpdated().getTime()), updated_at: nowIso_() });
+        updated++;
+      }
+    } catch (_) {}
+  });
+  return { ok: true, checked_folders: batches.length, updated_exams: updated };
 }
 
-/** Giáo viên phản hồi yêu cầu chấm lại */
-function apiTeacherReplyReview(token, requestId, status, teacherReply) {
+function apiTeacherUpdateBatch(token, batchId, patch) {
   verifySession_(token, 'TEACHER');
-  const rows = readTable_(SHEET_NAMES.CHAM_LAI);
-  const found = rows.find((r) => r.request_id === requestId);
-  if (!found) return { ok: false, error: 'Không tìm thấy yêu cầu chấm lại.' };
-  updateRowObj_(SHEET_NAMES.CHAM_LAI, found._row, {
-    status: status || 'DONE',
-    teacher_reply: String(teacherReply || ''),
-    updated_at: nowIso_(),
+  const row = readTable_(SHEET_NAMES.DOT_THI).find((b) => b.batch_id === batchId);
+  if (!row) return { ok: false, error: 'Không tìm thấy đợt thi.' };
+  const safePatch = { updated_at: nowIso_() };
+  ['state', 'display_title', 'open_at', 'due_at', 'allow_resubmit', 'allow_download', 'require_teacher_publish', 'exam_release_confirmed'].forEach((k) => {
+    if (patch[k] !== undefined) safePatch[k] = typeof patch[k] === 'boolean' ? (patch[k] ? 'true' : 'false') : String(patch[k]);
   });
+  updateRowObj_(SHEET_NAMES.DOT_THI, row._row, safePatch);
   return { ok: true };
 }
 
-/** Giáo viên đặt lại PIN cho học sinh (giữ số 0 đầu) & mở khóa tài khoản */
-function apiTeacherResetStudentPin(token, ownerId, newPin) {
+function apiTeacherPreviewStudent(token, classId) {
   verifySession_(token, 'TEACHER');
-  const pin = String(newPin || '').trim();
-  if (!/^\d{4,8}$/.test(pin)) {
-    return { ok: false, error: 'PIN phải gồm 4–8 chữ số.' };
-  }
-  const auth = readTable_(SHEET_NAMES._AUTH).find((a) => a.owner_id === ownerId);
-  const salt = Utilities.getUuid();
-  const patch = {
-    pin_hash: hashSecret_(pin, salt),
-    pin_salt: salt,
-    must_change_pin: 'true',
-    failed_attempts: '0',
-    locked_until: '',
-    updated_at: nowIso_(),
-  };
-  if (auth) {
-    updateRowObj_(SHEET_NAMES._AUTH, auth._row, patch);
-  } else {
-    appendRowObj_(SHEET_NAMES._AUTH, Object.assign({ owner_id: ownerId, recovery_code_hash: '', recovery_code_salt: '', note_masked: 'CAP_PIN_MOI' }, patch));
-  }
-  // Thu hồi các phiên cũ để đảm bảo an toàn
-  readTable_(SHEET_NAMES._SESSIONS).forEach((s) => {
-    if (s.owner_id === ownerId && s.revoked !== 'true') {
-      updateRowObj_(SHEET_NAMES._SESSIONS, s._row, { revoked: 'true' });
-    }
-  });
-  logAudit_('TEACHER', 'TEACHER_ADMIN', 'RESET_PIN', ownerId, '');
-  return { ok: true, message: 'Đã đặt lại PIN và thu hồi các phiên đăng nhập cũ của học sinh.' };
+  return Object.assign({ ok: true, preview_mode: true }, buildStudentHomeData_(classId, null));
 }
 
-/** Giáo viên thu hồi toàn bộ phiên của 1 học sinh */
-function apiTeacherRevokeStudentSessions(token, ownerId) {
+function apiTeacherManualGrade(token, payload) {
   verifySession_(token, 'TEACHER');
-  let count = 0;
-  readTable_(SHEET_NAMES._SESSIONS).forEach((s) => {
-    if (s.owner_id === ownerId && s.revoked !== 'true') {
-      updateRowObj_(SHEET_NAMES._SESSIONS, s._row, { revoked: 'true' });
-      count++;
-    }
-  });
-  return { ok: true, revoked_count: count };
+  upsertKqNguon_(String(payload.source || 'TEACHER').toUpperCase(), payload, 'TEACHER_MANUAL');
+  return { ok: true, reconcile: reconcileAllInternal_() };
 }
 
-/** Xuất báo cáo CSV điểm (giữ ô trống cho chưa có điểm, tuyệt đối không ghi 0) */
-function apiTeacherExportScoresCsv(token, batchId) {
+function apiTeacherPublishDecision(token, payload) {
   verifySession_(token, 'TEACHER');
-  const students = readTable_(SHEET_NAMES.HOC_SINH);
-  const subs = readTable_(SHEET_NAMES.BAI_NOP).filter((s) => !batchId || s.batch_id === batchId);
-  const pubs = readTable_(SHEET_NAMES.CONG_BO).filter((p) => p.state === 'PUBLISHED');
-
-  const lines = ['owner_id,class_id,display_name,batch_id,submission_id,version_no,review_round,score,max_score,state'];
-  subs.forEach((s) => {
-    const stu = students.find((x) => x.owner_id === s.owner_id) || {};
-    const pub = pubs.find((p) => p.submission_id === s.submission_id && p.version_no === s.version_no && p.review_round === s.review_round);
-    const cols = [
-      s.owner_id,
-      stu.class_id || '',
-      stu.display_name || '',
-      s.batch_id,
-      s.submission_id,
-      s.version_no,
-      s.review_round,
-      pub ? pub.score : '', // Giữ trống nếu chưa công bố
-      pub ? pub.max_score : '',
-      pub ? 'PUBLISHED' : 'PENDING',
-    ].map((c) => '"' + String(c).replace(/"/g, '""') + '"');
-    lines.push(cols.join(','));
+  const sub = readTable_(SHEET_NAMES.BAI_NOP).find((s) => s.submission_id === payload.submission_id);
+  if (!sub) return { ok: false, error: 'Không tìm thấy bài nộp.' };
+  const pubId = randomCode_('PUB_', 8);
+  readTable_(SHEET_NAMES.CONG_BO).forEach((p) => { if (p.submission_id === sub.submission_id && p.is_latest === 'true') updateRowObj_(SHEET_NAMES.CONG_BO, p._row, { is_latest: 'false' }); });
+  appendRowObj_(SHEET_NAMES.CONG_BO, {
+    publication_id: pubId, submission_id: sub.submission_id, owner_id: sub.owner_id,
+    batch_id: sub.batch_id, version_no: String(payload.version_no || sub.version_no),
+    review_round: String(payload.review_round || sub.review_round),
+    score: String(parseScore_(payload.score)), max_score: String(payload.max_score || '10'),
+    chosen_file_id: extractDriveId_(payload.chosen_file_id || ''), chosen_source: String(payload.chosen_source || 'TEACHER'),
+    alt_file_id: '', alt_source: '', teacher_comment: String(payload.teacher_comment || ''),
+    published_at: nowIso_(), published_by: 'TEACHER_APPROVED', state: 'PUBLISHED', is_latest: 'true',
   });
-  return { ok: true, csv: lines.join('\r\n'), filename: 'diem_an_phuc_' + (batchId || 'tat_ca') + '.csv' };
+  readTable_(SHEET_NAMES.CAN_XU_LY).forEach((a) => {
+    if (a.submission_id === sub.submission_id && a.status === 'OPEN') updateRowObj_(SHEET_NAMES.CAN_XU_LY, a._row, { status: 'RESOLVED', resolution_note: String(payload.resolution_note || ''), updated_at: nowIso_() });
+  });
+  return { ok: true, publication_id: pubId };
+}
+
+function apiTeacherImportRosterRows(token, rowsFromClient) {
+  verifySession_(token, 'TEACHER');
+  let inserted = 0;
+  rowsFromClient.forEach((r) => {
+    const cls = normalizeClassName_(r.class_id || '', '');
+    const name = String(r.display_name || '').trim();
+    const digits = String(r.phone || '').replace(/\D/g, '');
+    if (!cls || !name) return;
+    const validPhone = digits.length >= 9 && digits.length <= 12;
+    const oid = randomCode_('HS', 6);
+    const salt = Utilities.getUuid();
+    appendRowObj_(SHEET_NAMES.HOC_SINH, {
+      owner_id: oid, class_id: cls, grade: extractGrade_('', cls, ''), display_name: name,
+      normalized_name: normKey_(name), profile_type: 'OFFICIAL', status: validPhone ? 'ACTIVE' : 'PENDING_PHONE',
+      linked_to_owner_id: '', created_at: nowIso_(),
+    });
+    appendRowObj_(SHEET_NAMES._AUTH, {
+      owner_id: oid, pin_hash: validPhone ? hashSecret_(digits.slice(-4), salt) : '', pin_salt: validPhone ? salt : '',
+      must_change_pin: validPhone ? 'true' : 'false', failed_attempts: '0', locked_until: '',
+      recovery_code_hash: '', recovery_code_salt: '', trusted_devices_json: '[]',
+      note_masked: validPhone ? 'OK_SDT' : 'CAN_KIEM_TRA_SDT', updated_at: nowIso_(),
+    });
+    inserted++;
+  });
+  return { ok: true, inserted: inserted };
 }

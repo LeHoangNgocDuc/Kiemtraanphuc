@@ -3,6 +3,7 @@ import { BookOpenCheck, GraduationCap, School } from 'lucide-react';
 import { apiFetch, type HealthInfo } from './api';
 import { StudentPortal } from './components/StudentPortal';
 import { TeacherPortal } from './components/TeacherPortal';
+import { V2Portal } from './components/V2Portal';
 
 export function App() {
   const params = new URLSearchParams(window.location.search);
@@ -16,6 +17,7 @@ export function App() {
       ? 'teacher'
       : 'student';
 
+  const [useLegacy, setUseLegacy] = useState(params.get('ban') === 'v1' || Boolean(initialBatchFromLink));
   const [area, setArea] = useState<'student' | 'teacher'>(defaultArea);
   const [health, setHealth] = useState<HealthInfo | null>(null);
 
@@ -31,6 +33,15 @@ export function App() {
   useEffect(() => {
     refreshHealth();
   }, []);
+
+  if (!useLegacy) {
+    return (
+      <V2Portal
+        initialArea={defaultArea}
+        onOpenLegacy={() => setUseLegacy(true)}
+      />
+    );
+  }
 
   return (
     <div>

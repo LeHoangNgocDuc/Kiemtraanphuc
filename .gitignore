@@ -12,3 +12,6 @@ storage_pilot/
 uploads/
 .vercel/
 gas_an_phuc/.clasp.json
+
+.vercel
+.env*
