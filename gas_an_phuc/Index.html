@@ -142,9 +142,10 @@
           <button class="btn btn-outline btn-sm" onclick="showStuStep('class')">Chọn lại lớp</button>
         </div>
         <div id="officialLoginForm">
-          <div class="field">
-            <label for="stuFullName">Họ và tên học sinh</label>
-            <input id="stuFullName" autocomplete="name" placeholder="VD: Nguyễn Văn An" />
+          <div class="field" style="position:relative;">
+            <label for="stuFullName">Họ và tên học sinh (gõ có dấu hoặc không dấu)</label>
+            <input id="stuFullName" autocomplete="off" placeholder="VD: nguyen van an" oninput="debouncedSuggestNames()" onblur="setTimeout(()=>document.getElementById('stuSuggestBox').classList.add('hidden'),200)" />
+            <div id="stuSuggestBox" class="hidden" style="position:absolute;left:0;right:0;top:80px;background:#fff;border:1.5px solid var(--primary);border-radius:12px;box-shadow:var(--shadow);z-index:25;max-height:240px;overflow-y:auto;"></div>
           </div>
           <div class="field">
             <label for="stuPin">Bốn số cuối điện thoại phụ huynh</label>
@@ -272,8 +273,16 @@
           <div id="tchAlertsBox"></div>
         </div>
         <div class="card">
-          <h3>Nhập danh sách học sinh (CSV: Lớp,Họ tên,SĐT,Ghi chú)</h3>
-          <input type="file" accept=".csv,.txt" onchange="tchImportRoster(this.files[0]);this.value='';" />
+          <h3>Danh sách học sinh &amp; Nạp thêm</h3>
+          <div class="row" style="margin-bottom:10px;">
+            <input id="addStuClass" placeholder="Lớp (VD: 6B)" style="flex:1;min-width:110px;" />
+            <input id="addStuName" placeholder="Họ và tên có dấu" style="flex:2;min-width:160px;" />
+            <input id="addStuPhone" placeholder="SĐT PH hoặc 4 số PIN" style="flex:1.5;min-width:140px;" />
+            <button class="btn btn-teal btn-sm" onclick="tchAddStudent()">+ Thêm HS</button>
+          </div>
+          <div class="muted" style="margin-bottom:8px;">Hoặc nạp thêm hàng loạt từ tệp CSV (cột: Lớp, Họ tên, SĐT, Ghi chú — tự chống trùng):</div>
+          <input type="file" accept=".csv,.txt" onchange="tchImportRoster(this.files[0]);this.value='';" style="margin-bottom:10px;" />
+          <div class="table-wrap" id="tchStudentsTable" style="max-height:260px;overflow-y:auto;"></div>
         </div>
       </div>
     </section>
@@ -722,6 +731,30 @@
     }
 
     // ==================== GIÁO VIÊN ====================
+    let __suggestTimer = null;
+    function debouncedSuggestNames() {
+      clearTimeout(__suggestTimer);
+      const box = document.getElementById('stuSuggestBox');
+      const q = document.getElementById('stuFullName').value.trim();
+      if (!selectedClass || !selectedClass.class_id || q.length < 2) {
+        box.classList.add('hidden'); box.innerHTML = ''; return;
+      }
+      __suggestTimer = setTimeout(async () => {
+        try {
+          const r = await gasCall('apiStudentSuggestNames', selectedClass.class_id, q);
+          const names = (r && r.names) || [];
+          if (!names.length) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+          box.innerHTML = names.map((n) => `<button type="button" style="display:block;width:100%;text-align:left;padding:11px 14px;border:0;border-bottom:1px solid #eef4fc;background:#fff;font-size:16px;font-weight:600;color:var(--text);cursor:pointer;" onmousedown="event.preventDefault();pickSuggestedName('${esc(n).replace(/'/g, '&#39;')}')">${esc(n)}</button>`).join('');
+          box.classList.remove('hidden');
+        } catch (_) { box.classList.add('hidden'); }
+      }, 200);
+    }
+    function pickSuggestedName(name) {
+      document.getElementById('stuFullName').value = name;
+      document.getElementById('stuSuggestBox').classList.add('hidden');
+      document.getElementById('stuPin').focus();
+    }
+
     async function doTeacherLogin() {
       try {
         const res = await gasCall('apiTeacherLogin', document.getElementById('tchPass').value);
@@ -745,7 +778,20 @@
       ].map(([l, v]) => `<div class="kpi"><div class="v">${v}</div><div class="l">${l}</div></div>`).join('');
       document.getElementById('tchBatchesTable').innerHTML = `<table><thead><tr><th>Lớp</th><th>Bài kiểm tra</th><th>Thư mục gốc</th><th>Trạng thái</th><th></th></tr></thead><tbody>${res.batches.map((b) => `<tr><td>${esc(b.class_id)}</td><td><strong>${esc(b.display_title)}</strong></td><td>${esc(b.raw_folder_name)}</td><td>${esc(b.state)}</td><td><button class="btn btn-sm ${b.state==='OPEN'?'btn-outline':'btn-primary'}" onclick="tchToggleBatch('${esc(b.batch_id)}','${b.state==='OPEN'?'CLOSED':'OPEN'}')">${b.state==='OPEN'?'Đóng':'Mở'}</button></td></tr>`).join('')}</tbody></table>`;
       document.getElementById('tchSubsTable').innerHTML = `<table><thead><tr><th>Học sinh</th><th>Lớp</th><th>Đợt</th><th>Gemini</th><th>Dot</th><th>Trạng thái</th></tr></thead><tbody>${res.submissions.map((x) => `<tr><td>${esc(x.student_name)}</td><td>${esc(x.class_id)}</td><td>${esc(x.batch_id)}</td><td>${x.gemini ? esc(x.gemini.score) : '—'}</td><td>${x.dot ? esc(x.dot.score) : '—'}</td><td>${esc(x.status_label)}</td></tr>`).join('')}</tbody></table>`;
+      document.getElementById('tchStudentsTable').innerHTML = `<table><thead><tr><th>Lớp</th><th>Họ tên</th><th>Loại</th><th>Trạng thái</th></tr></thead><tbody>${(res.students || []).map((st) => `<tr><td>${esc(st.class_id)}</td><td><strong>${esc(st.display_name)}</strong></td><td>${esc(st.profile_type)}</td><td>${esc(st.status)}</td></tr>`).join('')}</tbody></table>`;
       document.getElementById('tchAlertsBox').innerHTML = res.alerts.map((a) => `<div class="alert alert-err"><strong>${esc(a.reason)}</strong>: ${esc(a.source_refs)}</div>`).join('') || '<div class="muted">Không có cảnh báo.</div>';
+    }
+    async function tchAddStudent() {
+      const r = await gasCall('apiTeacherAddStudent', tchToken, {
+        class_id: document.getElementById('addStuClass').value.trim(),
+        display_name: document.getElementById('addStuName').value.trim(),
+        phone_or_pin: document.getElementById('addStuPhone').value.trim(),
+      });
+      if (!r.ok) return toast(r.error, 'err');
+      document.getElementById('addStuName').value = '';
+      document.getElementById('addStuPhone').value = '';
+      toast('Đã thêm học sinh vào danh sách!', 'ok');
+      loadTeacherDash();
     }
     async function tchSyncCatalog() { const r = await gasCall('apiTeacherSyncCatalog', tchToken); toast(r.ok ? 'Đã đồng bộ ' + (r.catalog.exams_count || 0) + ' đợt!' : r.error, r.ok ? 'ok' : 'err'); loadTeacherDash(); }
     async function tchCheckExamFiles() { const r = await gasCall('apiTeacherCheckExamFiles', tchToken, ''); toast('Đã kiểm tra ' + r.checked_folders + ' thư mục, cập nhật ' + r.updated_exams + ' đề mới.', 'ok'); loadTeacherDash(); }
@@ -758,7 +804,7 @@
           return { class_id: c[0], display_name: c[1], phone: c[2], note: c[3] };
         });
         const r = await gasCall('apiTeacherImportRosterRows', tchToken, rows);
-        toast('Đã nhập ' + r.inserted + ' học sinh.', 'ok'); loadTeacherDash();
+        toast('Đã nạp thêm ' + r.inserted + ' học sinh (bỏ qua ' + (r.skipped_duplicate || 0) + ' trùng).', 'ok'); loadTeacherDash();
       };
       rd.readAsText(file, 'UTF-8');
     }

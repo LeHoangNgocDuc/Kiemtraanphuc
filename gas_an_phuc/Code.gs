@@ -123,6 +123,7 @@ const GAS_API_WHITELIST = {
   apiGetCatalogRowsPublic: apiGetCatalogRowsPublic,
   apiVerifyToken: apiVerifyToken,
   apiLogout: apiLogout,
+  apiStudentSuggestNames: apiStudentSuggestNames,
   apiStudentLogin: apiStudentLogin,
   apiCreateTempProfile: apiCreateTempProfile,
   apiRecoverTempProfile: apiRecoverTempProfile,
@@ -138,6 +139,7 @@ const GAS_API_WHITELIST = {
   apiTeacherPreviewStudent: apiTeacherPreviewStudent,
   apiTeacherManualGrade: apiTeacherManualGrade,
   apiTeacherPublishDecision: apiTeacherPublishDecision,
+  apiTeacherAddStudent: apiTeacherAddStudent,
   apiTeacherImportRosterRows: apiTeacherImportRosterRows,
 };
 
@@ -925,6 +927,29 @@ function apiLogout(token) {
   return { ok: true };
 }
 
+function apiStudentSuggestNames(classId, q) {
+  const clsNorm = normalizeClassName_(classId, '');
+  const qNorm = normKey_(q);
+  if (!clsNorm || qNorm.length < 2) return { ok: true, names: [] };
+  const tokens = qNorm.split(' ').filter(Boolean);
+  const rows = readTable_(SHEET_NAMES.HOC_SINH).filter(
+    (s) => s.class_id.toUpperCase() === clsNorm && s.profile_type === 'OFFICIAL' && s.status === 'ACTIVE'
+  );
+  const map = {};
+  rows.forEach((r) => {
+    const nn = r.normalized_name || normKey_(r.display_name);
+    if (tokens.every((t) => nn.indexOf(t) !== -1) && !map[r.display_name]) {
+      map[r.display_name] = nn;
+    }
+  });
+  const names = Object.keys(map).sort((a, b) => {
+    const sa = map[a].indexOf(qNorm) === 0 ? 0 : (map[a].split(' ').pop().indexOf(qNorm) === 0 ? 1 : 2);
+    const sb = map[b].indexOf(qNorm) === 0 ? 0 : (map[b].split(' ').pop().indexOf(qNorm) === 0 ? 1 : 2);
+    return sa - sb || map[a].localeCompare(map[b]);
+  }).slice(0, 8);
+  return { ok: true, names: names };
+}
+
 function apiStudentLogin(payload) {
   const lock = LockService.getScriptLock();
   lock.waitLock(5000);
@@ -1469,29 +1494,89 @@ function apiTeacherPublishDecision(token, payload) {
   return { ok: true, publication_id: pubId };
 }
 
+function upsertStudentRecord_(clsRaw, nameRaw, phoneOrPinRaw, noteRaw) {
+  const cls = normalizeClassName_(clsRaw || '', '');
+  const name = String(nameRaw || '').trim();
+  const digits = String(phoneOrPinRaw || '').replace(/\D/g, '');
+  if (!cls || !name) return 'invalid';
+
+  let pin4 = '';
+  let validPin = false;
+  let noteTag = 'CAN_KIEM_TRA_SDT';
+  if (digits.length >= 9 && digits.length <= 12) {
+    pin4 = digits.slice(-4);
+    validPin = true;
+    noteTag = 'OK_SDT';
+  } else if (digits.length >= 4 && digits.length <= 8) {
+    pin4 = digits;
+    validPin = true;
+    noteTag = 'PIN_GV_CAP';
+  }
+
+  const nname = normKey_(name);
+  const existing = readTable_(SHEET_NAMES.HOC_SINH).filter(
+    (s) => s.class_id.toUpperCase() === cls && s.normalized_name === nname && s.profile_type === 'OFFICIAL'
+  );
+  const auths = readTable_(SHEET_NAMES._AUTH);
+  for (let i = 0; i < existing.length; i++) {
+    const a = auths.find((x) => x.owner_id === existing[i].owner_id);
+    if (!validPin && (!a || !a.pin_hash)) return 'duplicate';
+    if (validPin && a && a.pin_hash && hashSecret_(pin4, a.pin_salt) === a.pin_hash) return 'duplicate';
+  }
+
+  const grade = extractGrade_('', cls, '');
+  const oid = randomCode_('HS', 6);
+  const salt = Utilities.getUuid();
+  appendRowObj_(SHEET_NAMES.HOC_SINH, {
+    owner_id: oid, class_id: cls, grade: grade, display_name: name,
+    normalized_name: nname, profile_type: 'OFFICIAL', status: validPin ? 'ACTIVE' : 'PENDING_PHONE',
+    linked_to_owner_id: '', created_at: nowIso_(),
+  });
+  appendRowObj_(SHEET_NAMES._AUTH, {
+    owner_id: oid, pin_hash: validPin ? hashSecret_(pin4, salt) : '', pin_salt: validPin ? salt : '',
+    must_change_pin: validPin ? 'true' : 'false', failed_attempts: '0', locked_until: '',
+    recovery_code_hash: '', recovery_code_salt: '', trusted_devices_json: '[]',
+    note_masked: noteTag + (noteRaw ? ' | ' + String(noteRaw).slice(0, 40) : ''), updated_at: nowIso_(),
+  });
+
+  const clsRows = readTable_(SHEET_NAMES.LOP_HOC);
+  const foundCls = clsRows.find((c) => c.class_id.toUpperCase() === cls);
+  if (foundCls) {
+    updateRowObj_(SHEET_NAMES.LOP_HOC, foundCls._row, { has_roster: 'true', allow_self_register: 'false', updated_at: nowIso_() });
+  } else {
+    appendRowObj_(SHEET_NAMES.LOP_HOC, { class_id: cls, grade: grade, school_year: 'Năm học 2026–2027', has_roster: 'true', allow_self_register: 'false', updated_at: nowIso_() });
+  }
+  return validPin ? 'inserted' : 'inserted_review';
+}
+
+function apiTeacherAddStudent(token, payload) {
+  verifySession_(token, 'TEACHER');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(5000);
+  try {
+    const res = upsertStudentRecord_(payload.class_id, payload.display_name, payload.phone_or_pin, payload.note || '');
+    if (res === 'invalid') return { ok: false, error: 'Vui lòng nhập đầy đủ lớp và họ tên học sinh.' };
+    if (res === 'duplicate') return { ok: false, error: 'Học sinh này (cùng lớp, họ tên và mã PIN) đã tồn tại.' };
+    return { ok: true, status: res };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
 function apiTeacherImportRosterRows(token, rowsFromClient) {
   verifySession_(token, 'TEACHER');
-  let inserted = 0;
-  rowsFromClient.forEach((r) => {
-    const cls = normalizeClassName_(r.class_id || '', '');
-    const name = String(r.display_name || '').trim();
-    const digits = String(r.phone || '').replace(/\D/g, '');
-    if (!cls || !name) return;
-    const validPhone = digits.length >= 9 && digits.length <= 12;
-    const oid = randomCode_('HS', 6);
-    const salt = Utilities.getUuid();
-    appendRowObj_(SHEET_NAMES.HOC_SINH, {
-      owner_id: oid, class_id: cls, grade: extractGrade_('', cls, ''), display_name: name,
-      normalized_name: normKey_(name), profile_type: 'OFFICIAL', status: validPhone ? 'ACTIVE' : 'PENDING_PHONE',
-      linked_to_owner_id: '', created_at: nowIso_(),
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    let inserted = 0, skippedDup = 0, needsReview = 0;
+    (rowsFromClient || []).forEach((r) => {
+      const res = upsertStudentRecord_(r.class_id || '', r.display_name || '', r.phone || r.phone_or_pin || '', r.note || '');
+      if (res === 'inserted') inserted++;
+      else if (res === 'inserted_review') { inserted++; needsReview++; }
+      else if (res === 'duplicate') skippedDup++;
     });
-    appendRowObj_(SHEET_NAMES._AUTH, {
-      owner_id: oid, pin_hash: validPhone ? hashSecret_(digits.slice(-4), salt) : '', pin_salt: validPhone ? salt : '',
-      must_change_pin: validPhone ? 'true' : 'false', failed_attempts: '0', locked_until: '',
-      recovery_code_hash: '', recovery_code_salt: '', trusted_devices_json: '[]',
-      note_masked: validPhone ? 'OK_SDT' : 'CAN_KIEM_TRA_SDT', updated_at: nowIso_(),
-    });
-    inserted++;
-  });
-  return { ok: true, inserted: inserted };
+    return { ok: true, inserted: inserted, skipped_duplicate: skippedDup, needs_review: needsReview };
+  } finally {
+    lock.releaseLock();
+  }
 }

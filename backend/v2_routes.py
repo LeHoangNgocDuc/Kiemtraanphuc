@@ -796,6 +796,13 @@ class V2ReplyReviewPayload(BaseModel):
     new_score: str | float | None = None
 
 
+class V2AddStudentPayload(BaseModel):
+    class_id: str
+    display_name: str
+    phone_or_pin: str = ""
+    note: str = ""
+
+
 def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
     router = APIRouter(prefix="/api/v2", tags=["An Phuc V2.0"])
     cache = CatalogMemoryCache(ttl_sec=60.0)
@@ -958,8 +965,39 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
         }
 
     # -------------------------------------------------------------------------
-    # AUTH HỌC SINH (MỤC V)
+    # AUTH HỌC SINH (MỤC V) + GỢI Ý TÊN CÓ DẤU / KHÔNG DẤU (CHỈ TÊN, KHÔNG SĐT/PIN)
     # -------------------------------------------------------------------------
+    @router.get("/student/suggest-names")
+    def student_suggest_names(class_id: str = Query(...), q: str = Query(default="")) -> dict[str, Any]:
+        cls_norm = class_id.strip().upper().replace("LỚP", "").replace("LOP", "").strip()
+        q_norm = norm_key(q)
+        if not cls_norm or len(q_norm) < 2:
+            return {"ok": True, "names": []}
+        tokens = [t for t in q_norm.split(" ") if t]
+        with db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT display_name, normalized_name FROM v2_students
+                WHERE UPPER(class_id)=? AND profile_type='OFFICIAL' AND status='ACTIVE'
+                """,
+                (cls_norm,),
+            ).fetchall()
+        matched_map: dict[str, str] = {}
+        for r in rows:
+            nname = r["normalized_name"]
+            if all(t in nname for t in tokens):
+                if r["display_name"] not in matched_map:
+                    matched_map[r["display_name"]] = nname
+        # Ưu tiên khớp từ đầu chuỗi / từ cuối tên (tên gọi chính) rồi sắp theo bảng chữ cái
+        sorted_names = sorted(
+            matched_map.keys(),
+            key=lambda disp: (
+                0 if matched_map[disp].startswith(q_norm) else (1 if matched_map[disp].split(" ")[-1].startswith(q_norm) else 2),
+                matched_map[disp],
+            ),
+        )[:8]
+        return {"ok": True, "names": sorted_names}
+
     @router.post("/student/login")
     def student_login(payload: V2StudentLoginPayload, response: Response) -> dict[str, Any]:
         class_id = payload.class_id.strip().upper().replace("LỚP", "").replace("LOP", "").strip()
@@ -1970,66 +2008,152 @@ def create_v2_router(db: DatabaseManager, settings: Settings) -> APIRouter:
             conn.commit()
         return {"ok": True}
 
+    def _upsert_student_row(
+        conn: sqlite3.Connection,
+        cls_id: str,
+        name: str,
+        phone_or_pin: str,
+        note: str = "",
+    ) -> str:
+        """Thêm 1 học sinh (nhận SĐT 9–12 số hoặc PIN 4–8 số, giữ số 0 đầu), chống trùng (lớp + tên + PIN)."""
+        clean_cls = cls_id.strip().upper().replace("LỚP", "").replace("LOP", "").strip()
+        clean_name = name.strip()
+        if not clean_cls or not clean_name:
+            return "invalid"
+        digits = re.sub(r"\D", "", str(phone_or_pin or ""))
+        if 9 <= len(digits) <= 12:
+            pin4 = digits[-4:]
+            valid_pin = True
+            note_tag = "OK_SDT"
+        elif 4 <= len(digits) <= 8:
+            pin4 = digits
+            valid_pin = True
+            note_tag = "PIN_GV_CAP"
+        else:
+            pin4 = ""
+            valid_pin = False
+            note_tag = "CAN_KIEM_TRA_SDT"
+
+        nname = norm_key(clean_name)
+        existing = conn.execute(
+            "SELECT owner_id, pin_hash, pin_salt FROM v2_students WHERE UPPER(class_id)=? AND normalized_name=? AND profile_type='OFFICIAL'",
+            (clean_cls, nname),
+        ).fetchall()
+        for ex in existing:
+            if not valid_pin and not ex["pin_hash"]:
+                return "duplicate"
+            if valid_pin and ex["pin_hash"] and _hash_pin(pin4, ex["pin_salt"], pepper) == ex["pin_hash"]:
+                return "duplicate"
+
+        oid = _rand_code("HS", 6)
+        salt = secrets.token_hex(12)
+        g_match = re.match(r"^(10|11|12|[6-9])", clean_cls)
+        grade = g_match.group(1) if g_match else ""
+        now = now_vn_iso()
+        conn.execute(
+            """
+            INSERT INTO v2_students(
+                owner_id, class_id, grade, display_name, normalized_name, profile_type, status,
+                pin_hash, pin_salt, must_change_pin, note_masked, created_at, updated_at
+            ) VALUES(?,?,?,?,?,'OFFICIAL',?,?,?,?,?,?,?)
+            """,
+            (
+                oid, clean_cls, grade, clean_name, nname,
+                "ACTIVE" if valid_pin else "PENDING_PHONE",
+                _hash_pin(pin4, salt, pepper) if valid_pin else "", salt if valid_pin else "",
+                1 if valid_pin else 0,
+                f"{note_tag}" + (f" | {note.strip()[:40]}" if note.strip() else ""),
+                now, now,
+            ),
+        )
+        conn.execute(
+            """
+            INSERT INTO v2_classes(class_id, grade, has_roster, allow_self_register, updated_at)
+            VALUES(?,?,1,0,?)
+            ON CONFLICT(class_id) DO UPDATE SET has_roster=1, allow_self_register=0, updated_at=excluded.updated_at
+            """,
+            (clean_cls, grade, now),
+        )
+        return "inserted" if valid_pin else "inserted_review"
+
+    @router.post("/teacher/students")
+    def teacher_add_student(
+        payload: V2AddStudentPayload,
+        request: Request,
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _require_session(request, "TEACHER", authorization)
+        if not payload.class_id.strip() or not payload.display_name.strip():
+            raise HTTPException(status_code=400, detail="Vui lòng nhập đầy đủ lớp và họ tên học sinh.")
+        with db.connect() as conn:
+            res = _upsert_student_row(conn, payload.class_id, payload.display_name, payload.phone_or_pin, payload.note)
+            conn.commit()
+        if res == "duplicate":
+            raise HTTPException(status_code=409, detail="Học sinh này (cùng lớp, họ tên và mã PIN) đã tồn tại trong danh sách.")
+        cache.clear()
+        return {"ok": True, "status": res, "message": "Đã thêm học sinh vào danh sách lớp." if res == "inserted" else "Đã thêm học sinh (cần kiểm tra lại SĐT/PIN)."}
+
     @router.post("/teacher/import-roster-csv")
+    @router.post("/teacher/import-roster")
     async def teacher_import_roster_csv(
         request: Request,
         file: UploadFile = File(...),
         authorization: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _require_session(request, "TEACHER", authorization)
-        text = (await file.read()).decode("utf-8", errors="replace").lstrip("\ufeff")
-        rows = list(csv.reader(io.StringIO(text)))
-        if len(rows) < 2:
-            raise HTTPException(status_code=400, detail="Tệp CSV chưa có dữ liệu.")
-        inserted = 0
-        needs_review = 0
-        now = now_vn_iso()
-        with db.connect() as conn:
+        raw_bytes = await file.read()
+        fname = (file.filename or "").lower()
+        parsed_rows: list[tuple[str, str, str, str]] = []
+
+        if fname.endswith((".xlsx", ".xlsm")):
+            import openpyxl
+            wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), data_only=True, read_only=True)
+            if "Tat_ca" in wb.sheetnames:
+                ws = wb["Tat_ca"]
+                for r in ws.iter_rows(min_row=4, min_col=2, max_col=5, values_only=True):
+                    vals = [str(x).strip() if x is not None else "" for x in r]
+                    if any(vals):
+                        parsed_rows.append((vals[0], vals[1], vals[2], vals[3]))
+            else:
+                ws = wb.active
+                for r in ws.iter_rows(min_row=2, min_col=1, max_col=4, values_only=True):
+                    vals = [str(x).strip() if x is not None else "" for x in r]
+                    if any(vals):
+                        parsed_rows.append((vals[0], vals[1], vals[2], vals[3]))
+            wb.close()
+        else:
+            text = raw_bytes.decode("utf-8", errors="replace").lstrip("\ufeff")
+            rows = list(csv.reader(io.StringIO(text)))
+            if len(rows) < 2:
+                raise HTTPException(status_code=400, detail="Tệp danh sách chưa có dữ liệu.")
             for r in rows[1:]:
-                if len(r) < 3:
-                    continue
-                cls_id = r[0].strip().upper().replace("LỚP", "").replace("LOP", "").strip()
-                name = r[1].strip()
-                digits = re.sub(r"\D", "", r[2])
-                note = r[3].strip() if len(r) > 3 else ""
-                if not cls_id or not name:
-                    continue
-                valid_phone = 9 <= len(digits) <= 12
-                pin4 = digits[-4:] if valid_phone else ""
-                oid = _rand_code("HS", 6)
-                salt = secrets.token_hex(12)
-                g_match = re.match(r"^(10|11|12|[6-9])", cls_id)
-                grade = g_match.group(1) if g_match else ""
-                conn.execute(
-                    """
-                    INSERT INTO v2_students(
-                        owner_id, class_id, grade, display_name, normalized_name, profile_type, status,
-                        pin_hash, pin_salt, must_change_pin, note_masked, created_at, updated_at
-                    ) VALUES(?,?,?,?,?,'OFFICIAL',?,?,?,?,?,?,?)
-                    """,
-                    (
-                        oid, cls_id, grade, name, norm_key(name),
-                        "ACTIVE" if valid_phone else "PENDING_PHONE",
-                        _hash_pin(pin4, salt, pepper) if pin4 else "", salt if pin4 else "",
-                        1 if pin4 else 0,
-                        ("OK_SDT" if valid_phone else "CAN_KIEM_TRA_SDT") + (f" | {note[:40]}" if note else ""),
-                        now, now,
-                    ),
-                )
-                conn.execute(
-                    """
-                    INSERT INTO v2_classes(class_id, grade, has_roster, allow_self_register, updated_at)
-                    VALUES(?,?,1,0,?)
-                    ON CONFLICT(class_id) DO UPDATE SET has_roster=1, allow_self_register=0, updated_at=excluded.updated_at
-                    """,
-                    (cls_id, grade, now),
-                )
-                inserted += 1
-                if not valid_phone:
+                if len(r) >= 2:
+                    parsed_rows.append((
+                        r[0].strip(),
+                        r[1].strip(),
+                        r[2].strip() if len(r) > 2 else "",
+                        r[3].strip() if len(r) > 3 else "",
+                    ))
+
+        if not parsed_rows:
+            raise HTTPException(status_code=400, detail="Không tìm thấy dòng học sinh hợp lệ trong tệp.")
+
+        inserted = 0
+        skipped_dup = 0
+        needs_review = 0
+        with db.connect() as conn:
+            for cls_id, name, phone, note in parsed_rows:
+                status = _upsert_student_row(conn, cls_id, name, phone, note)
+                if status == "inserted":
+                    inserted += 1
+                elif status == "inserted_review":
+                    inserted += 1
                     needs_review += 1
+                elif status == "duplicate":
+                    skipped_dup += 1
             conn.commit()
         cache.clear()
-        return {"ok": True, "inserted": inserted, "needs_review": needs_review}
+        return {"ok": True, "inserted": inserted, "skipped_duplicate": skipped_dup, "needs_review": needs_review}
 
     @router.patch("/teacher/classes/{class_id}")
     def teacher_update_class(class_id: str, payload: V2ClassConfigPayload, request: Request, authorization: str | None = Header(default=None)) -> dict[str, Any]:

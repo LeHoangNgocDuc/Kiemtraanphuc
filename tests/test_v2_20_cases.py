@@ -202,3 +202,37 @@ def test_all_20_cases_and_5_step_smoke(v2_client):
     rv1 = client.post("/api/v2/student/regrade-request", json={"publication_id": pub1_id, "question": "3", "page": "2", "reason": "Thiếu điểm câu 3"}, headers=h_an1)
     assert rv1.status_code == 200
     assert client.post("/api/v2/student/regrade-request", json={"publication_id": pub1_id, "question": "3", "page": "2", "reason": "Gửi lại lần nữa"}, headers=h_an1).status_code == 409
+
+    # Autocomplete tên có dấu / không dấu (không lộ SĐT/PIN/owner_id)
+    assert client.get("/api/v2/student/suggest-names?class_id=6B&q=a").json()["names"] == []
+    sug = client.get("/api/v2/student/suggest-names?class_id=6B&q=van an").json()
+    assert sug["names"] == ["Nguyễn Văn An"]
+    assert "0123" not in str(sug) and "owner_id" not in str(sug)
+
+    # GV thêm nhanh 1 học sinh (PIN có số 0 đầu) & chống trùng
+    add_r = client.post("/api/v2/teacher/students", json={"class_id": "6B", "display_name": "Phạm Ngọc Mai", "phone_or_pin": "0042", "note": "Học sinh mới"}, headers=th)
+    assert add_r.status_code == 200
+    assert client.post("/api/v2/teacher/students", json={"class_id": "6B", "display_name": "Phạm Ngọc Mai", "phone_or_pin": "0042"}, headers=th).status_code == 409
+    assert client.get("/api/v2/student/suggest-names?class_id=6B&q=ngoc mai").json()["names"] == ["Phạm Ngọc Mai"]
+    assert client.post("/api/v2/student/login", json={"class_id": "6B", "full_name": "Phạm Ngọc Mai", "pin": "0042"}).status_code == 200
+
+    # GV nạp thêm bằng Excel (.xlsx) tab Tat_ca từ dòng 4 cột B..E (tự chống trùng)
+    import openpyxl
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Tat_ca"
+    ws.append(["", "", "", "", ""])
+    ws.append(["", "", "", "", ""])
+    ws.append(["STT", "Lớp", "Họ tên", "SĐT", "Ghi chú"])
+    ws.append([1, "6B", "Nguyễn Văn An", "0901230123", "Trùng cũ"])
+    ws.append([2, "6B", "Đỗ Gia Bảo", "0987654321", "Mới từ Excel"])
+    buf = io.BytesIO()
+    wb.save(buf)
+    imp_x = client.post(
+        "/api/v2/teacher/import-roster",
+        files={"file": ("ds_lop.xlsx", buf.getvalue(), "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")},
+        headers=th,
+    )
+    assert imp_x.status_code == 200
+    assert imp_x.json()["inserted"] == 1 and imp_x.json()["skipped_duplicate"] == 1
+    assert "Đỗ Gia Bảo" in client.get("/api/v2/student/suggest-names?class_id=6B&q=gia bao").json()["names"]

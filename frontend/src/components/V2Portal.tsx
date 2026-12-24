@@ -102,7 +102,10 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
   const [manualClassInput, setManualClassInput] = useState('');
   const [loginMode, setLoginMode] = useState<'official' | 'temp' | 'recover'>('official');
   const [fullName, setFullName] = useState('');
+  const [nameSuggestions, setNameSuggestions] = useState<string[]>([]);
+  const [showSuggestions, setShowSuggestions] = useState(false);
   const [pin, setPin] = useState('');
+  const pinInputRef = React.useRef<HTMLInputElement | null>(null);
   const [recoverCode, setRecoverCode] = useState('');
   const [remember, setRemember] = useState(true);
   const [stuToken, setStuToken] = useState<string>(() => localStorage.getItem('ap_v2_stu_tok') || '');
@@ -125,6 +128,8 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
   const [previewData, setPreviewData] = useState<any | null>(null);
   const [aiModal, setAiModal] = useState<{ submission_id: string; batch_id: string; version_no: number; review_round: number } | null>(null);
   const [aiForm, setAiForm] = useState({ source: 'GEMINI', score: '', max_score: '10', result_file_id: '', status: 'FINAL' });
+  const [newStu, setNewStu] = useState({ class_id: '', display_name: '', phone_or_pin: '', note: '' });
+  const [stuClassFilter, setStuClassFilter] = useState('');
 
   const notify = (msg: string, err = false) => {
     setToast({ msg, err });
@@ -178,6 +183,30 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
     if (tchToken) loadTeacherDash(tchToken);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // Gợi ý tên học sinh có dấu chính xác khi gõ có dấu hoặc không dấu (chỉ tối đa 8 tên, không lộ SĐT/PIN)
+  useEffect(() => {
+    if (stuStep !== 'login' || loginMode !== 'official' || !selectedClass?.class_id) {
+      setNameSuggestions([]);
+      return;
+    }
+    const q = fullName.trim();
+    if (q.length < 2) {
+      setNameSuggestions([]);
+      return;
+    }
+    const t = setTimeout(async () => {
+      try {
+        const r = await apiFetch(
+          `/api/v2/student/suggest-names?class_id=${encodeURIComponent(selectedClass.class_id)}&q=${encodeURIComponent(q)}`
+        );
+        setNameSuggestions(r.names || []);
+      } catch {
+        setNameSuggestions([]);
+      }
+    }, 180);
+    return () => clearTimeout(t);
+  }, [fullName, stuStep, loginMode, selectedClass]);
 
   function openClassForLogin(cls: ClassDetail) {
     setSelectedClass(cls);
@@ -423,12 +452,31 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
     const fd = new FormData();
     fd.append('file', file);
     try {
-      const r = await apiFetch('/api/v2/teacher/import-roster-csv', {
+      const r = await apiFetch('/api/v2/teacher/import-roster', {
         method: 'POST',
         headers: { Authorization: `Bearer ${tchToken}` },
         body: fd,
       });
-      notify(`Đã nhập ${r.inserted} học sinh (${r.needs_review} cần kiểm tra SĐT).`);
+      notify(`Đã nạp thêm ${r.inserted} học sinh (bỏ qua ${r.skipped_duplicate || 0} trùng, ${r.needs_review} cần kiểm tra SĐT).`);
+      await loadTeacherDash();
+      await loadGrades();
+    } catch (e: any) {
+      notify(e.message, true);
+    }
+  }
+
+  async function handleAddSingleStudent() {
+    if (!newStu.class_id.trim() || !newStu.display_name.trim()) {
+      return notify('Vui lòng nhập đầy đủ lớp và họ tên học sinh.', true);
+    }
+    try {
+      const r = await apiFetch('/api/v2/teacher/students', {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${tchToken}` },
+        body: JSON.stringify(newStu),
+      });
+      notify(r.message || 'Đã thêm học sinh!');
+      setNewStu({ ...newStu, display_name: '', phone_or_pin: '', note: '' });
       await loadTeacherDash();
       await loadGrades();
     } catch (e: any) {
@@ -656,8 +704,43 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
 
                 {loginMode === 'official' && (
                   <>
-                    <input value={fullName} onChange={(e) => setFullName(e.target.value)} placeholder="Họ và tên học sinh" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
-                    <input type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="4 số cuối SĐT phụ huynh (giữ số 0 đầu)" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
+                    <div style={{ position: 'relative', marginBottom: 12 }}>
+                      <input
+                        value={fullName}
+                        onFocus={() => setShowSuggestions(true)}
+                        onBlur={() => setTimeout(() => setShowSuggestions(false), 180)}
+                        onChange={(e) => { setFullName(e.target.value); setShowSuggestions(true); }}
+                        placeholder="Gõ tên có dấu hoặc không dấu (VD: nguyen van an)"
+                        autoComplete="off"
+                        style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', fontSize: 16 }}
+                      />
+                      {showSuggestions && nameSuggestions.length > 0 && (
+                        <div style={{ position: 'absolute', left: 0, right: 0, top: 52, background: '#fff', border: '1.5px solid #1356a8', borderRadius: 12, boxShadow: '0 10px 24px rgba(19,86,168,0.16)', zIndex: 25, maxHeight: 260, overflowY: 'auto' }}>
+                          {nameSuggestions.map((n) => (
+                            <button
+                              key={n}
+                              type="button"
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                setFullName(n);
+                                setShowSuggestions(false);
+                                setNameSuggestions([]);
+                                setTimeout(() => pinInputRef.current?.focus(), 40);
+                              }}
+                              style={{ display: 'block', width: '100%', textAlign: 'left', padding: '11px 14px', border: 0, borderBottom: '1px solid #eef4fc', background: '#fff', fontSize: 16, fontWeight: 600, color: '#12233d', cursor: 'pointer' }}
+                            >
+                              {n}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                      {fullName.trim().length >= 2 && nameSuggestions.length === 0 && showSuggestions && (
+                        <div style={{ fontSize: 12.5, color: '#64748b', marginTop: 4 }}>
+                          Chưa thấy gợi ý khớp trong lớp {selectedClass.class_id} — em vẫn có thể nhập đầy đủ họ tên rồi bấm Vào lớp.
+                        </div>
+                      )}
+                    </div>
+                    <input ref={pinInputRef} type="password" inputMode="numeric" value={pin} onChange={(e) => setPin(e.target.value)} placeholder="4 số cuối SĐT phụ huynh (giữ số 0 đầu)" style={{ width: '100%', minHeight: 48, padding: '10px 12px', borderRadius: 12, border: '1.5px solid #d4e0f0', marginBottom: 12, fontSize: 16 }} />
                     <label style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 14, fontSize: 15 }}>
                       <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} style={{ width: 20, height: 20 }} />
                       Ghi nhớ đăng nhập trên thiết bị cá nhân
@@ -867,8 +950,8 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                       <input type="file" accept=".csv" hidden onChange={(e) => { handleUploadCatalogCsv(e.target.files?.[0]); e.target.value = ''; }} />
                     </label>
                     <label style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: '1px solid #d4e0f0', background: '#fff', display: 'flex', alignItems: 'center', fontWeight: 700, fontSize: 14, cursor: 'pointer' }}>
-                      Nhập HS (CSV)
-                      <input type="file" accept=".csv" hidden onChange={(e) => { handleUploadRosterCsv(e.target.files?.[0]); e.target.value = ''; }} />
+                      Nạp thêm HS (Excel/CSV)
+                      <input type="file" accept=".xlsx,.xls,.csv,.txt" hidden onChange={(e) => { handleUploadRosterCsv(e.target.files?.[0]); e.target.value = ''; }} />
                     </label>
                     <button type="button" onClick={handleTeacherLogout} style={{ minHeight: 42, padding: '6px 12px', borderRadius: 10, border: 0, background: '#dc2626', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
                       Đăng xuất
@@ -929,6 +1012,42 @@ export const V2Portal: React.FC<{ initialArea?: 'student' | 'teacher'; onOpenLeg
                     <strong>Xem trước giao diện học sinh Lớp {previewClass}:</strong> {previewData.open_exams.map((x: any) => x.title).join(', ') || 'Chưa có bài mở'}
                   </div>
                 )}
+              </div>
+
+              <div style={cardStyle}>
+                <h3 style={{ margin: '0 0 10px' }}>Danh sách học sinh &amp; Nạp thêm</h3>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, marginBottom: 12 }}>
+                  <input value={newStu.class_id} onChange={(e) => setNewStu({ ...newStu, class_id: e.target.value })} placeholder="Lớp (VD: 6B)" style={{ minHeight: 42, padding: '8px 10px', borderRadius: 10, border: '1px solid #d4e0f0' }} />
+                  <input value={newStu.display_name} onChange={(e) => setNewStu({ ...newStu, display_name: e.target.value })} placeholder="Họ và tên có dấu" style={{ minHeight: 42, padding: '8px 10px', borderRadius: 10, border: '1px solid #d4e0f0' }} />
+                  <input value={newStu.phone_or_pin} onChange={(e) => setNewStu({ ...newStu, phone_or_pin: e.target.value })} placeholder="SĐT PH hoặc 4 số PIN" style={{ minHeight: 42, padding: '8px 10px', borderRadius: 10, border: '1px solid #d4e0f0' }} />
+                  <input value={newStu.note} onChange={(e) => setNewStu({ ...newStu, note: e.target.value })} placeholder="Ghi chú (tùy chọn)" style={{ minHeight: 42, padding: '8px 10px', borderRadius: 10, border: '1px solid #d4e0f0' }} />
+                  <button type="button" onClick={handleAddSingleStudent} style={{ minHeight: 42, padding: '8px 14px', borderRadius: 10, border: 0, background: '#0f766e', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>+ Thêm học sinh</button>
+                </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 8, flexWrap: 'wrap' }}>
+                  <input value={stuClassFilter} onChange={(e) => setStuClassFilter(e.target.value)} placeholder="Lọc nhanh theo lớp hoặc tên..." style={{ minHeight: 38, padding: '6px 10px', borderRadius: 10, border: '1px solid #d4e0f0', minWidth: 220 }} />
+                  <span style={{ fontSize: 13, color: '#516582' }}>Hỗ trợ file Excel <code>.xlsx</code> (đọc tự động tab <code>Tat_ca</code> dòng 4 cột B–E) hoặc <code>.csv</code>, tự chống trùng.</span>
+                </div>
+                <div style={{ overflowX: 'auto', maxHeight: 280, overflowY: 'auto' }}>
+                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13.5 }}>
+                    <thead><tr style={{ background: '#eef4fc' }}><th style={{ padding: 7, textAlign: 'left' }}>Lớp</th><th style={{ padding: 7, textAlign: 'left' }}>Họ tên</th><th style={{ padding: 7 }}>Loại</th><th style={{ padding: 7 }}>Trạng thái</th><th style={{ padding: 7, textAlign: 'left' }}>Ghi chú</th></tr></thead>
+                    <tbody>
+                      {(tchDash.students || [])
+                        .filter((st: any) => {
+                          const f = stuClassFilter.trim().toLowerCase();
+                          return !f || st.class_id.toLowerCase().includes(f) || st.display_name.toLowerCase().includes(f);
+                        })
+                        .map((st: any) => (
+                          <tr key={st.owner_id} style={{ borderBottom: '1px solid #d4e0f0' }}>
+                            <td style={{ padding: 7 }}>{st.class_id}</td>
+                            <td style={{ padding: 7 }}><strong>{st.display_name}</strong></td>
+                            <td style={{ padding: 7, textAlign: 'center' }}>{st.profile_type}</td>
+                            <td style={{ padding: 7, textAlign: 'center' }}>{st.status}</td>
+                            <td style={{ padding: 7, color: '#516582' }}>{st.note_masked || '—'}</td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
               </div>
 
               <div style={cardStyle}>
